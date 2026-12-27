@@ -1357,5 +1357,45 @@ export async function saveActivePeriode(actor: UserProfile, periode: string): Pr
   }
 }
 
+export async function fetchPortalUrl(): Promise<string> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'portal_url'));
+    if (!snap.exists()) return '';
+    return String(snap.data().value || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export async function savePortalUrl(actor: UserProfile, urlRaw: string): Promise<string> {
+  const cleaned = urlRaw.trim().replace(/\/+$/, '').slice(0, 200);
+  if (cleaned && !/^https?:\/\//i.test(cleaned)) {
+    throw new Error('Alamat tautan harus diawali dengan https:// atau http://');
+  }
+  try {
+    await setDoc(doc(db, 'settings', 'portal_url'), {
+      key: 'portal_url',
+      value: cleaned,
+      label: 'Tautan Resmi Portal Pengawas Sekolah',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await addDoc(
+      collection(db, 'audit_log'),
+      buildAuditDoc(
+        actor,
+        'Ubah Tautan Akses Pengawas',
+        'settings',
+        'portal_url',
+        null,
+        { url: cleaned },
+      ),
+    );
+    return cleaned;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'settings/portal_url');
+  }
+}
+
 // Type exports for convenience
 export type { AuditLog, RiwayatPembagian };

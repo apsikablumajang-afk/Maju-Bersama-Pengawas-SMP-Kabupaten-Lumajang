@@ -484,6 +484,7 @@ function PortalApp() {
       </DashboardLayout>
       <AccessLinkModal
         open={accessLinkOpen}
+        profile={activeProfile}
         targetPengawas={accessLinkTarget}
         onClose={() => setAccessLinkOpen(false)}
         onToast={addToast}
