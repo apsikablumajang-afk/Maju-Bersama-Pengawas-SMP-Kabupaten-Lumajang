@@ -402,7 +402,10 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time;
 
-      allow delete: if false; // Never delete periods (preserve historical archives)
+      allow delete: if isAdmin()
+        && isValidId(periodId)
+        && !isActivePeriod(periodId)
+        && existing().status == 'inactive';
 
       // Period-scoped Pengawas
       match /pengawas/{pengawasId} {
@@ -520,7 +523,11 @@ service cloud.firestore {
           && incoming().userId == request.auth.uid
           && incoming().tanggalPerubahan == request.time;
 
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(riwayatId)
+          && !isActivePeriod(periodId);
       }
 
       // Period-scoped Permohonan Pengawas

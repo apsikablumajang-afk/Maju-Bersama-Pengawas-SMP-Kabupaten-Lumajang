@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   DatabaseBackup,
   ArrowRightLeft,
+  Trash2,
 } from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
@@ -21,10 +22,14 @@ import {
 import {
   activatePeriod,
   createPeriod,
+  deletePeriod,
+  getPeriodDataSummary,
   migrateLegacyDataToPeriod,
   updateOwnProfile,
+  type PeriodDataSummary,
 } from '../lib/dataService';
 import { extractFriendlyError } from '../lib/firebase';
+import { ConfirmModal } from './ConfirmModal';
 
 interface ProfilPageProps {
   profile: UserProfile;
@@ -64,6 +69,10 @@ export function ProfilPage({
   const [activateOnCreate, setActivateOnCreate] = useState(false);
   const [savingPeriode, setSavingPeriode] = useState(false);
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [checkingDeleteId, setCheckingDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SupervisionPeriod | null>(null);
+  const [deleteSummary, setDeleteSummary] = useState<PeriodDataSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const suggestedTargetId = useMemo(() => {
     if (!periods.length) return activePeriodId;
@@ -189,6 +198,50 @@ export function ProfilPage({
       onToast('error', 'Gagal Memigrasikan Data', extractFriendlyError(err));
     } finally {
       setMigrating(false);
+    }
+  };
+
+  const handleRequestDeletePeriod = async (target: SupervisionPeriod) => {
+    if (target.periodId === activePeriodId) {
+      onToast('warning', 'Periode Sedang Aktif', 'Aktifkan periode lain terlebih dahulu sebelum menghapus periode ini.');
+      return;
+    }
+    if (periods.length <= 1) {
+      onToast('warning', 'Tidak Dapat Dihapus', 'Minimal harus tersisa satu periode tahun pengawasan di dalam sistem.');
+      return;
+    }
+    setCheckingDeleteId(target.periodId);
+    try {
+      const summary = await getPeriodDataSummary(target.periodId);
+      setDeleteSummary(summary);
+      setDeleteTarget(target);
+    } catch (err) {
+      onToast('error', 'Gagal Memeriksa Isi Periode', extractFriendlyError(err));
+    } finally {
+      setCheckingDeleteId(null);
+    }
+  };
+
+  const handleConfirmDeletePeriod = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      const res = await deletePeriod(profile, deleteTarget);
+      const deletedName = deleteTarget.periodName;
+      setDeleteTarget(null);
+      setDeleteSummary(null);
+      await onPeriodChanged();
+      onToast(
+        'success',
+        'Periode Dihapus',
+        res.deletedDocs > 0
+          ? `Periode ${deletedName} beserta ${res.deletedDocs} dokumen di dalamnya berhasil dihapus.`
+          : `Periode kosong ${deletedName} berhasil dihapus dari daftar.`,
+      );
+    } catch (err) {
+      onToast('error', 'Gagal Menghapus Periode', extractFriendlyError(err));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -390,18 +443,30 @@ export function ProfilPage({
                               <span className="text-slate-500">Tidak Aktif</span>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
                             {isCurrent ? (
                               <span className="text-[11px] font-medium text-blue-800">Digunakan</span>
                             ) : (
-                              <button
-                                type="button"
-                                disabled={activatingId === p.periodId || savingPeriode}
-                                onClick={() => handleActivatePeriod(p)}
-                                className="px-3 py-1 text-[11px] font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-md disabled:opacity-50"
-                              >
-                                {activatingId === p.periodId ? 'Mengaktifkan...' : 'Aktifkan'}
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting}
+                                  onClick={() => handleActivatePeriod(p)}
+                                  className="px-3 py-1 text-[11px] font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-md disabled:opacity-50"
+                                >
+                                  {activatingId === p.periodId ? 'Mengaktifkan...' : 'Aktifkan'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={periods.length <= 1 || activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting}
+                                  onClick={() => handleRequestDeletePeriod(p)}
+                                  title={`Hapus periode ${p.periodName}`}
+                                  aria-label={`Hapus periode ${p.periodName}`}
+                                  className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 border border-slate-200 hover:border-red-200 rounded-md disabled:opacity-40 transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             )}
                           </td>
                         </tr>
@@ -543,6 +608,25 @@ export function ProfilPage({
           </p>
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        variant="danger"
+        title={`Hapus Periode ${deleteTarget?.periodName || ''}?`}
+        description={
+          deleteSummary && deleteSummary.total > 0
+            ? `Peringatan: Periode "${deleteTarget?.periodName}" berisi ${deleteSummary.total} dokumen (Sekolah: ${deleteSummary.sekolah}, Pengawas: ${deleteSummary.pengawas}, Pembagian: ${deleteSummary.pembagian_sekolah}, Riwayat: ${deleteSummary.riwayat_pembagian}, Pengumuman: ${deleteSummary.pengumuman}, Permohonan: ${deleteSummary.permohonan}). Menghapus periode ini akan menghapus permanen seluruh data di dalam periode tersebut dan mencatat tindakan pada Audit Aktivitas. Periode lain tidak terpengaruh.`
+            : `Periode "${deleteTarget?.periodName}" saat ini kosong dan akan dihapus permanen dari daftar periode. Periode lain serta pengaturan profil tidak terpengaruh.`
+        }
+        confirmLabel={deleteSummary && deleteSummary.total > 0 ? 'Ya, Hapus Periode & Data' : 'Ya, Hapus Periode'}
+        loading={deleting}
+        onConfirm={handleConfirmDeletePeriod}
+        onCancel={() => {
+          if (deleting) return;
+          setDeleteTarget(null);
+          setDeleteSummary(null);
+        }}
+      />
     </div>
   );
 }

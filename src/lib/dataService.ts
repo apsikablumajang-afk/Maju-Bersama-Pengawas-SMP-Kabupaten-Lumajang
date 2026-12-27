@@ -385,6 +385,117 @@ export async function activatePeriod(
   }
 }
 
+export interface PeriodDataSummary {
+  sekolah: number;
+  pengawas: number;
+  pembagian_sekolah: number;
+  riwayat_pembagian: number;
+  pengumuman: number;
+  permohonan: number;
+  total: number;
+}
+
+export async function getPeriodDataSummary(periodId: string): Promise<PeriodDataSummary> {
+  try {
+    const [sekSnap, pengSnap, pembSnap, riwSnap, pengumSnap, permSnap] = await Promise.all([
+      getDocs(query(periodCol(periodId, 'sekolah'), limit(500))),
+      getDocs(query(periodCol(periodId, 'pengawas'), limit(300))),
+      getDocs(query(periodCol(periodId, 'pembagian_sekolah'), limit(500))),
+      getDocs(query(periodCol(periodId, 'riwayat_pembagian'), limit(300))),
+      getDocs(query(periodCol(periodId, 'pengumuman'), limit(100))),
+      getDocs(query(periodCol(periodId, 'permohonan'), limit(200))),
+    ]);
+
+    const sekolah = sekSnap.size;
+    const pengawas = pengSnap.size;
+    const pembagian_sekolah = pembSnap.size;
+    const riwayat_pembagian = riwSnap.size;
+    const pengumuman = pengumSnap.size;
+    const permohonan = permSnap.size;
+    return {
+      sekolah,
+      pengawas,
+      pembagian_sekolah,
+      riwayat_pembagian,
+      pengumuman,
+      permohonan,
+      total: sekolah + pengawas + pembagian_sekolah + riwayat_pembagian + pengumuman + permohonan,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}`);
+  }
+}
+
+export async function deletePeriod(
+  actor: UserProfile,
+  targetPeriod: SupervisionPeriod,
+): Promise<{ deletedDocs: number }> {
+  const periodId = targetPeriod.periodId;
+  try {
+    const [activeState, allPeriodsSnap] = await Promise.all([
+      fetchActivePeriodState(),
+      getDocs(query(collection(db, 'periods'), limit(100))),
+    ]);
+
+    if (targetPeriod.status === 'active' || activeState.activePeriodId === periodId) {
+      throw new Error('Periode yang sedang aktif tidak dapat dihapus. Aktifkan periode lain terlebih dahulu.');
+    }
+    if (allPeriodsSnap.size <= 1) {
+      throw new Error('Minimal harus tersisa satu periode tahun pengawasan di dalam sistem.');
+    }
+
+    const subcollections: PeriodScopedCollection[] = [
+      'sekolah',
+      'pengawas',
+      'pembagian_sekolah',
+      'riwayat_pembagian',
+      'pengumuman',
+      'permohonan',
+    ];
+
+    const refsToDelete: Array<ReturnType<typeof doc>> = [];
+    for (const sub of subcollections) {
+      const snap = await getDocs(query(periodCol(periodId, sub), limit(500)));
+      snap.docs.forEach((d) => refsToDelete.push(d.ref));
+    }
+    const deletedDocs = refsToDelete.length;
+
+    const chunkSize = 300;
+    for (let i = 0; i < refsToDelete.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const ref of refsToDelete.slice(i, i + chunkSize)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    const finishBatch = writeBatch(db);
+    finishBatch.delete(doc(db, 'periods', periodId));
+    finishBatch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        'Hapus Periode Tahun Pengawasan',
+        'periods',
+        periodId,
+        { periodId, periodName: targetPeriod.periodName, jumlahDokumenDihapus: deletedDocs },
+        null,
+      ),
+    );
+    await finishBatch.commit();
+
+    return { deletedDocs };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('tidak dapat dihapus') || err.message.includes('Minimal harus tersisa'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.DELETE, `periods/${periodId}`);
+  }
+}
+
 // ------------------------------------------------------------------
 // Safe Legacy Data Detection & Admin-Verified Migration
 // (Copies legacy root docs into target period; keeps root as backup!)
