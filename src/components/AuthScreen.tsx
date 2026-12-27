@@ -527,13 +527,22 @@ export function AuthScreen({
         <div className="w-full max-w-sm">
           <div className="mb-8">
             <p className="text-xs font-semibold text-blue-700 mb-2">
-              Akses Portal Resmi
+              {typeof window !== 'undefined' &&
+              new URLSearchParams(window.location.search).get('akses') === 'pengawas'
+                ? 'Tautan Akses Pengawas Sekolah'
+                : 'Akses Portal Resmi'}
             </p>
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight mb-2">
-              Masuk ke Dashboard
+              {typeof window !== 'undefined' &&
+              new URLSearchParams(window.location.search).get('akses') === 'pengawas'
+                ? 'Portal Pengawas Sekolah SMP'
+                : 'Masuk ke Dashboard'}
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Gunakan akun Google aktif Anda untuk masuk sebagai Administrator Utama atau mendaftar sebagai Pengawas Sekolah.
+              {typeof window !== 'undefined' &&
+              new URLSearchParams(window.location.search).get('akses') === 'pengawas'
+                ? 'Anda membuka tautan resmi bagi Pengguna / Pengawas Sekolah. Masuk dengan akun Google aktif Anda untuk mengakses dashboard atau mendaftarkan akun baru.'
+                : 'Gunakan akun Google aktif Anda untuk masuk sebagai Administrator Utama atau mendaftar sebagai Pengawas Sekolah.'}
             </p>
           </div>
 

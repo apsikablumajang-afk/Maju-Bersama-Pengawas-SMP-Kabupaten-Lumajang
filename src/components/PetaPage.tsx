@@ -15,8 +15,7 @@ interface PetaPageProps {
   pengawasList: Pengawas[];
 }
 
-export function PetaPage({ profile, schools, pengawasList }: PetaPageProps) {
-  const isAdmin = profile.role === 'super_admin';
+export function PetaPage({ schools, pengawasList }: PetaPageProps) {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markersLayerRef = useRef<L.LayerGroup | null>(null);
@@ -183,16 +182,14 @@ export function PetaPage({ profile, schools, pengawasList }: PetaPageProps) {
             <option value="">Semua Kecamatan</option>
             {KECAMATAN_LUMAJANG.map((k) => <option key={k} value={k}>{k}</option>)}
           </select>
-          {isAdmin && (
-            <select
-              value={filterPengawas}
-              onChange={(e) => setFilterPengawas(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-            >
-              <option value="">Semua Pengawas</option>
-              {pengawasList.map((p) => <option key={p.id} value={p.id}>{p.nama}</option>)}
-            </select>
-          )}
+          <select
+            value={filterPengawas}
+            onChange={(e) => setFilterPengawas(e.target.value)}
+            className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+          >
+            <option value="">Semua Pengawas</option>
+            {pengawasList.map((p) => <option key={p.id} value={p.id}>{p.nama}</option>)}
+          </select>
           <select
             value={filterStatus}
             onChange={(e) => setFilterStatus(e.target.value)}

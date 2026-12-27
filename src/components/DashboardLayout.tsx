@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   CheckCheck,
+  Link2,
 } from 'lucide-react';
 import {
   formatTimestamp,
@@ -41,6 +42,7 @@ interface DashboardLayoutProps {
   notifications: Notifikasi[];
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
+  onOpenAccessLink?: () => void;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -68,6 +70,7 @@ export function DashboardLayout({
   notifications,
   onMarkRead,
   onMarkAllRead,
+  onOpenAccessLink,
   onLogout,
   children,
 }: DashboardLayoutProps) {
@@ -102,13 +105,14 @@ export function DashboardLayout({
         { key: 'profil', label: 'Pengaturan Profil', icon: Settings },
       ]
     : [
-        { key: 'ringkasan', label: 'Ringkasan Pribadi', icon: LayoutDashboard },
-        { key: 'sekolah', label: 'Sekolah Binaan Saya', icon: School },
-        { key: 'pembagian', label: 'Riwayat Penugasan', icon: GitBranch },
-        { key: 'peta', label: 'Peta Sekolah Binaan', icon: MapIcon },
-        { key: 'laporan', label: 'Unduh Daftar Binaan', icon: FileBarChart2 },
+        { key: 'ringkasan', label: 'Ringkasan', icon: LayoutDashboard },
+        { key: 'sekolah', label: 'Data Sekolah', icon: School },
+        { key: 'pengawas', label: 'Data Pengawas', icon: Users },
+        { key: 'pembagian', label: 'Pembagian Binaan', icon: GitBranch },
+        { key: 'peta', label: 'Peta Sebaran', icon: MapIcon },
+        { key: 'laporan', label: 'Laporan & Ekspor', icon: FileBarChart2 },
         { key: 'pengumuman', label: 'Pengumuman', icon: Megaphone },
-        { key: 'permohonan', label: 'Ajukan Permohonan', icon: MessageSquarePlus },
+        { key: 'permohonan', label: 'Permohonan', icon: MessageSquarePlus },
         { key: 'profil', label: 'Pengaturan Profil', icon: Settings },
       ];
 
@@ -251,10 +255,21 @@ export function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
               Periode Aktif <span className="font-mono font-medium text-slate-800 ml-1 tabular-nums">{activePeriode}</span>
             </span>
+
+            {isAdmin && onOpenAccessLink && (
+              <button
+                type="button"
+                onClick={onOpenAccessLink}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-navy-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Tautan Akses Pengawas</span>
+              </button>
+            )}
 
             {/* Notification Center */}
             <div className="relative" ref={notifRef}>

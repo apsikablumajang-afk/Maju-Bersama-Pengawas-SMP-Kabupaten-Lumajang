@@ -49,6 +49,7 @@ import { PengumumanPage } from './components/PengumumanPage';
 import { PermohonanPage } from './components/PermohonanPage';
 import { AuditLogPage } from './components/AuditLogPage';
 import { ProfilPage } from './components/ProfilPage';
+import { AccessLinkModal } from './components/AccessLinkModal';
 
 function sortByCreatedDesc<T extends { createdAt?: { toMillis?: () => number } | null }>(arr: T[]): T[] {
   return [...arr].sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
@@ -75,6 +76,8 @@ function PortalApp() {
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [accessLinkOpen, setAccessLinkOpen] = useState(false);
+  const [accessLinkTarget, setAccessLinkTarget] = useState<Pengawas | null>(null);
 
   const addToast = useCallback((type: ToastType, title: string, message?: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -171,22 +174,22 @@ function PortalApp() {
             ),
           );
         } else {
-          // Active Pengawas: strictly scoped queries matching Firestore rules
+          // Active Pengawas: full dashboard read-only data (users & audit_log stay Admin-only)
           const uid = userProfile.uid;
           const [
             sekolahSnap,
+            pengawasSnap,
             pembagianSnap,
-            riwayatBaruSnap,
-            riwayatLamaSnap,
+            riwayatSnap,
             pengumumanSnap,
             permohonanSnap,
             notifSnap,
           ] = await Promise.all([
-            getDocs(query(collection(db, 'sekolah'), where('assignedPengawasUid', '==', uid), limit(200))),
-            getDocs(query(collection(db, 'pembagian_sekolah'), where('pengawasUid', '==', uid), limit(200))),
-            getDocs(query(collection(db, 'riwayat_pembagian'), where('pengawasBaruUid', '==', uid), limit(100))),
-            getDocs(query(collection(db, 'riwayat_pembagian'), where('pengawasLamaUid', '==', uid), limit(100))),
-            getDocs(query(collection(db, 'pengumuman'), where('status', '==', 'dipublikasikan'), limit(50))),
+            getDocs(query(collection(db, 'sekolah'), limit(500))),
+            getDocs(query(collection(db, 'pengawas'), limit(300))),
+            getDocs(query(collection(db, 'pembagian_sekolah'), limit(500))),
+            getDocs(query(collection(db, 'riwayat_pembagian'), limit(300))),
+            getDocs(query(collection(db, 'pengumuman'), where('status', '==', 'dipublikasikan'), limit(100))),
             getDocs(query(collection(db, 'permohonan'), where('userId', '==', uid), limit(100))),
             getDocs(query(collection(db, 'notifikasi'), where('userId', '==', uid), limit(50))),
           ]);
@@ -196,23 +199,25 @@ function PortalApp() {
               .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
               .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah)),
           );
-          setPengawasList([]);
+          setPengawasList(
+            pengawasSnap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
+              .sort((a, b) => a.nama.localeCompare(b.nama)),
+          );
           setUsersList([]);
           setAssignments(
             sortByCreatedDesc(
               pembagianSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PembagianSekolah, 'id'>) })),
             ),
           );
-          const mergedRiwayat = new Map<string, RiwayatPembagian>();
-          [...riwayatBaruSnap.docs, ...riwayatLamaSnap.docs].forEach((d) => {
-            mergedRiwayat.set(d.id, { id: d.id, ...(d.data() as Omit<RiwayatPembagian, 'id'>) });
-          });
           setRiwayat(
-            Array.from(mergedRiwayat.values()).sort(
-              (a, b) =>
-                (b.tanggalPerubahan?.toMillis?.() || 0) -
-                (a.tanggalPerubahan?.toMillis?.() || 0),
-            ),
+            riwayatSnap.docs
+              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiwayatPembagian, 'id'>) }))
+              .sort(
+                (a, b) =>
+                  (b.tanggalPerubahan?.toMillis?.() || 0) -
+                  (a.tanggalPerubahan?.toMillis?.() || 0),
+              ),
           );
           setPengumumanList(
             sortByCreatedDesc(
@@ -359,6 +364,14 @@ function PortalApp() {
         notifications={notifications}
         onMarkRead={handleMarkRead}
         onMarkAllRead={handleMarkAllRead}
+        onOpenAccessLink={
+          isAdmin
+            ? () => {
+                setAccessLinkTarget(null);
+                setAccessLinkOpen(true);
+              }
+            : undefined
+        }
         onLogout={handleLogout}
       >
         {dataLoading ? (
@@ -393,12 +406,16 @@ function PortalApp() {
                 onToast={addToast}
               />
             )}
-            {activeMenu === 'pengawas' && isAdmin && (
+            {activeMenu === 'pengawas' && (
               <PengawasPage
                 profile={activeProfile}
                 pengawasList={pengawasList}
                 usersList={usersList}
                 schools={schools}
+                onOpenAccessLink={(target) => {
+                  setAccessLinkTarget(target || null);
+                  setAccessLinkOpen(true);
+                }}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -465,6 +482,12 @@ function PortalApp() {
           </>
         )}
       </DashboardLayout>
+      <AccessLinkModal
+        open={accessLinkOpen}
+        targetPengawas={accessLinkTarget}
+        onClose={() => setAccessLinkOpen(false)}
+        onToast={addToast}
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>
   );

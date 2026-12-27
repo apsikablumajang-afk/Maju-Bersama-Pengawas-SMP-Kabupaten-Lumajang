@@ -70,6 +70,9 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
   const [filterKec, setFilterKec] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterBinaan, setFilterBinaan] = useState('');
+  const [onlyMySchools, setOnlyMySchools] = useState(false);
+
+  const canEditSchool = (s: Sekolah) => isAdmin || s.assignedPengawasUid === profile.uid;
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Sekolah | null>(null);
@@ -85,9 +88,17 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
   const [importPreview, setImportPreview] = useState<SekolahInput[] | null>(null);
   const [importing, setImporting] = useState(false);
 
+  const myAssignedCount = useMemo(
+    () => schools.filter((s) => s.assignedPengawasUid === profile.uid).length,
+    [schools, profile.uid],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return schools.filter((s) => {
+      if (!isAdmin && onlyMySchools && s.assignedPengawasUid !== profile.uid) {
+        return false;
+      }
       if (q && !s.namaSekolah.toLowerCase().includes(q) && !s.npsn.toLowerCase().includes(q)) {
         return false;
       }
@@ -96,7 +107,7 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
       if (filterBinaan && s.statusBinaan !== filterBinaan) return false;
       return true;
     });
-  }, [schools, search, filterKec, filterStatus, filterBinaan]);
+  }, [schools, search, filterKec, filterStatus, filterBinaan, isAdmin, onlyMySchools, profile.uid]);
 
   const openAdd = () => {
     setEditing(null);
@@ -107,6 +118,7 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
   };
 
   const openEdit = (s: Sekolah) => {
+    if (!canEditSchool(s)) return;
     setEditing(s);
     setForm({
       npsn: s.npsn,
@@ -150,9 +162,17 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
     try {
       const payload: SekolahInput = { ...form, latitude: lat, longitude: lng };
       if (editing) {
+        if (!canEditSchool(editing)) {
+          onToast('error', 'Akses Dibatasi', 'Anda hanya dapat mengubah data sekolah binaan yang ditugaskan kepada Anda.');
+          return;
+        }
         await updateSekolah(profile, editing, payload);
         onToast('success', 'Data Sekolah Diperbarui', form.namaSekolah);
       } else {
+        if (!isAdmin) {
+          onToast('error', 'Akses Dibatasi', 'Hanya Super Admin yang dapat menambah data sekolah baru.');
+          return;
+        }
         await createSekolah(profile, payload);
         onToast('success', 'Sekolah Ditambahkan', `${form.namaSekolah} berhasil disimpan.`);
       }
@@ -221,10 +241,12 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            {isAdmin ? 'Data Satuan Pendidikan SMP' : 'Daftar Sekolah Binaan Saya'}
+            Data Satuan Pendidikan SMP
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            Menampilkan {filtered.length} dari {schools.length} sekolah
+            {isAdmin
+              ? `Menampilkan ${filtered.length} dari ${schools.length} sekolah`
+              : `Menampilkan ${filtered.length} dari ${schools.length} sekolah · ${myAssignedCount} sekolah binaan dapat Anda perbarui`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -319,16 +341,36 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
             <option value="Negeri">Negeri</option>
             <option value="Swasta">Swasta</option>
           </select>
-          {isAdmin && (
-            <select
-              value={filterBinaan}
-              onChange={(e) => setFilterBinaan(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="">Semua Status Binaan</option>
-              <option value="Sudah Dibina">Sudah Dibina</option>
-              <option value="Belum Dibina">Belum Dibina</option>
-            </select>
+          <select
+            value={filterBinaan}
+            onChange={(e) => setFilterBinaan(e.target.value)}
+            className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+          >
+            <option value="">Semua Status Binaan</option>
+            <option value="Sudah Dibina">Sudah Dibina</option>
+            <option value="Belum Dibina">Belum Dibina</option>
+          </select>
+          {!isAdmin && (
+            <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setOnlyMySchools(false)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  !onlyMySchools ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Semua ({schools.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOnlyMySchools(true)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  onlyMySchools ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Binaan Saya ({myAssignedCount})
+              </button>
+            </div>
           )}
         </div>
 
@@ -419,25 +461,25 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
                         >
                           <Eye className="w-4 h-4" />
                         </button>
+                        {canEditSchool(s) && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(s)}
+                            title={isAdmin ? 'Edit sekolah' : 'Edit sekolah binaan saya'}
+                            className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
                         {isAdmin && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openEdit(s)}
-                              title="Edit sekolah"
-                              className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(s)}
-                              title="Hapus sekolah"
-                              className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTarget(s)}
+                            title="Hapus sekolah"
+                            className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         )}
                       </div>
                     </td>
@@ -488,22 +530,26 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
                 >
                   Lihat Profil
                 </button>
-                {isAdmin && (
+                {(canEditSchool(s) || isAdmin) && (
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(s)}
-                      className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded"
-                    >
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget(s)}
-                      className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 rounded"
-                    >
-                      Hapus
-                    </button>
+                    {canEditSchool(s) && (
+                      <button
+                        type="button"
+                        onClick={() => openEdit(s)}
+                        className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteTarget(s)}
+                        className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 rounded"
+                      >
+                        Hapus
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -529,6 +575,11 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
               </button>
             </div>
             <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-6 space-y-4">
+              {!isAdmin && editing && (
+                <div className="bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5 text-xs text-blue-900">
+                  Anda dapat memperbarui identitas dan koordinat sekolah binaan Anda. Perubahan NPSN atau penugasan pengawas hanya dilakukan oleh Super Admin.
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">NPSN (8–10 digit) *</label>

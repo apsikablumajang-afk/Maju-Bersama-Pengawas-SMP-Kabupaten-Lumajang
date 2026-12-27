@@ -15,6 +15,7 @@ import {
   UserX,
   X,
   Users,
+  Link2,
 } from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
@@ -52,6 +53,7 @@ interface PengawasPageProps {
   pengawasList: Pengawas[];
   usersList: UserProfile[];
   schools: Sekolah[];
+  onOpenAccessLink?: (target?: Pengawas) => void;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -74,9 +76,11 @@ export function PengawasPage({
   pengawasList,
   usersList,
   schools,
+  onOpenAccessLink,
   onRefresh,
   onToast,
 }: PengawasPageProps) {
+  const isAdmin = profile.role === 'super_admin';
   const fileRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<'daftar' | 'persetujuan'>('daftar');
   const [search, setSearch] = useState('');
@@ -275,31 +279,40 @@ export function PengawasPage({
     <div className="space-y-5">
       {/* Header & Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTab('daftar')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              tab === 'daftar' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Data Pengawas ({pengawasList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('persetujuan')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
-              tab === 'persetujuan' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Persetujuan Pendaftaran</span>
-            {pendingUsers.length > 0 && (
-              <span className="px-1.5 py-0.5 text-[11px] font-mono tabular-nums rounded bg-amber-500 text-navy-950 font-bold">
-                {pendingUsers.length}
-              </span>
-            )}
-          </button>
-        </div>
+        {isAdmin ? (
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setTab('daftar')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                tab === 'daftar' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Data Pengawas ({pengawasList.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('persetujuan')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                tab === 'persetujuan' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span>Persetujuan Pendaftaran</span>
+              {pendingUsers.length > 0 && (
+                <span className="px-1.5 py-0.5 text-[11px] font-mono tabular-nums rounded bg-amber-500 text-navy-950 font-bold">
+                  {pendingUsers.length}
+                </span>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">Direktori Pengawas Sekolah</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Mode Lihat Saja · {pengawasList.length} pengawas terdaftar di Kabupaten Lumajang
+            </p>
+          </div>
+        )}
 
         {tab === 'daftar' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -319,37 +332,51 @@ export function PengawasPage({
               <FileText className="w-3.5 h-3.5 text-red-700" />
               PDF
             </button>
-            <button
-              type="button"
-              onClick={downloadPengawasTemplate}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Template
-            </button>
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-navy-900 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Import Excel
-            </button>
-            <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFileChange} />
-            <button
-              type="button"
-              onClick={openAdd}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              Tambah Pengawas
-            </button>
+            {isAdmin && (
+              <>
+                {onOpenAccessLink && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAccessLink()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg whitespace-nowrap"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Tautan Akses
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={downloadPengawasTemplate}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-navy-900 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Excel
+                </button>
+                <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFileChange} />
+                <button
+                  type="button"
+                  onClick={openAdd}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  Tambah Pengawas
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
 
       {/* TAB 1: Daftar Pengawas */}
-      {tab === 'daftar' ? (
+      {!isAdmin || tab === 'daftar' ? (
         <>
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-2.5">
             <div className="relative w-full sm:w-72">
@@ -388,7 +415,7 @@ export function PengawasPage({
                       <th className="px-4 py-3">No</th>
                       <th className="px-4 py-3">Nama & NIP</th>
                       <th className="px-4 py-3">Pangkat / Jabatan</th>
-                      <th className="px-4 py-3">Kontak</th>
+                      {isAdmin && <th className="px-4 py-3">Kontak</th>}
                       <th className="px-4 py-3">Wilayah Tugas</th>
                       <th className="px-4 py-3 text-center">Binaan</th>
                       <th className="px-4 py-3">Status</th>
@@ -409,10 +436,12 @@ export function PengawasPage({
                             <p>{p.pangkat || '-'}</p>
                             <p className="text-[11px] text-slate-500">{p.jabatan || '-'}</p>
                           </td>
-                          <td className="px-4 py-2.5 text-xs text-slate-700">
-                            <p>{p.email || '-'}</p>
-                            <p className="text-[11px] text-slate-500 font-mono">{p.nomorHp || '-'}</p>
-                          </td>
+                          {isAdmin && (
+                            <td className="px-4 py-2.5 text-xs text-slate-700">
+                              <p>{p.email || '-'}</p>
+                              <p className="text-[11px] text-slate-500 font-mono">{p.nomorHp || '-'}</p>
+                            </td>
+                          )}
                           <td className="px-4 py-2.5 text-xs text-slate-700">{p.kecamatanTugas || '-'}</td>
                           <td className="px-4 py-2.5 text-center font-mono text-xs font-semibold tabular-nums text-navy-900">
                             {count}
@@ -432,31 +461,45 @@ export function PengawasPage({
                               >
                                 <Eye className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => openEdit(p)}
-                                title="Edit pengawas"
-                                className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md"
-                              >
-                                <Pencil className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyId === p.id}
-                                onClick={() => handleToggleStatus(p)}
-                                title={p.status === 'active' ? 'Nonaktifkan akun' : 'Aktifkan akun'}
-                                className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded-md disabled:opacity-50"
-                              >
-                                {p.status === 'active' ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(p)}
-                                title="Hapus pengawas"
-                                className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
+                              {isAdmin && (
+                                <>
+                                  {onOpenAccessLink && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenAccessLink(p)}
+                                      title="Salin tautan akses untuk pengawas ini"
+                                      className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md"
+                                    >
+                                      <Link2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => openEdit(p)}
+                                    title="Edit pengawas"
+                                    className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-md"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.id}
+                                    onClick={() => handleToggleStatus(p)}
+                                    title={p.status === 'active' ? 'Nonaktifkan akun' : 'Aktifkan akun'}
+                                    className="p-1.5 text-slate-500 hover:text-amber-700 hover:bg-amber-50 rounded-md disabled:opacity-50"
+                                  >
+                                    {p.status === 'active' ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteTarget(p)}
+                                    title="Hapus pengawas"
+                                    className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -705,8 +748,12 @@ export function PengawasPage({
                   ['Pangkat / Golongan', detailPengawas.pangkat || '-'],
                   ['Jabatan', detailPengawas.jabatan || '-'],
                   ['Jenjang', detailPengawas.jenjang || 'SMP'],
-                  ['Email', detailPengawas.email || '-'],
-                  ['No. HP / WA', detailPengawas.nomorHp || '-'],
+                  ...(isAdmin || detailPengawas.userId === profile.uid
+                    ? [
+                        ['Email', detailPengawas.email || '-'],
+                        ['No. HP / WA', detailPengawas.nomorHp || '-'],
+                      ]
+                    : []),
                   ['Kecamatan Tugas', detailPengawas.kecamatanTugas || '-'],
                   ['Status Akun', STATUS_LABELS[detailPengawas.status]],
                 ].map(([l, v]) => (

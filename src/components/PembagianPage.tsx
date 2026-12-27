@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   Check,
   AlertTriangle,
-  History,
   Save,
   Search,
   Scale,
@@ -54,7 +53,7 @@ export function PembagianPage({
   );
 
   const [tab, setTab] = useState<'manual' | 'matriks' | 'riwayat'>(
-    isAdmin ? 'manual' : 'riwayat',
+    isAdmin ? 'manual' : 'matriks',
   );
 
   // Manual assignment state
@@ -205,65 +204,7 @@ export function PembagianPage({
     }
   };
 
-  // Pengawas read-only history view
-  if (!isAdmin) {
-    return (
-      <div className="space-y-5">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900">Riwayat Pembagian Sekolah Binaan</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Daftar riwayat penetapan dan perubahan sekolah binaan yang terkait dengan akun Anda.
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          {riwayat.length === 0 ? (
-            <div className="p-12 text-center">
-              <History className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-              <p className="text-sm font-semibold text-slate-900">Belum Ada Riwayat Penugasan</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Perubahan pembagian sekolah binaan akan otomatis tercatat di halaman ini.
-              </p>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
-                    <th className="px-4 py-3">Tanggal</th>
-                    <th className="px-4 py-3">Sekolah</th>
-                    <th className="px-4 py-3">Periode</th>
-                    <th className="px-4 py-3">Pengawas Lama</th>
-                    <th className="px-4 py-3">Pengawas Baru</th>
-                    <th className="px-4 py-3">Alasan / Catatan</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {riwayat.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 text-xs text-slate-600 whitespace-nowrap">
-                        {formatTimestamp(r.tanggalPerubahan, true)}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <p className="font-medium text-slate-900">{r.namaSekolah}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{r.npsn}</p>
-                      </td>
-                      <td className="px-4 py-2.5 text-xs font-mono text-slate-700">{r.periode}</td>
-                      <td className="px-4 py-2.5 text-xs text-slate-600">{r.pengawasLamaNama || '-'}</td>
-                      <td className="px-4 py-2.5 text-xs font-medium text-navy-900">{r.pengawasBaruNama || '-'}</td>
-                      <td className="px-4 py-2.5 text-xs text-slate-600">{r.alasanPerubahan || '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // Super Admin View
+  // Shared View (Super Admin: full edit, Pengawas: read-only Matriks & Riwayat)
   return (
     <div className="space-y-5">
       {/* Unassigned alert */}
@@ -275,31 +216,35 @@ export function PembagianPage({
               Perhatian: <strong className="font-mono tabular-nums">{unassignedCount}</strong> sekolah belum memiliki pengawas binaan utama.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('manual');
-              setOnlyUnassigned(true);
-            }}
-            className="text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap"
-          >
-            Tampilkan sekolah belum dibina
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setTab('manual');
+                setOnlyUnassigned(true);
+              }}
+              className="text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap"
+            >
+              Tampilkan sekolah belum dibina
+            </button>
+          )}
         </div>
       )}
 
       {/* Segmented tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTab('manual')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-              tab === 'manual' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            A. Pembagian Manual
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setTab('manual')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                tab === 'manual' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              A. Pembagian Manual
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTab('matriks')}
@@ -307,7 +252,7 @@ export function PembagianPage({
               tab === 'matriks' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            B. Tabel Matriks
+            {isAdmin ? 'B. Tabel Matriks' : 'A. Tabel Matriks'}
           </button>
           <button
             type="button"
@@ -316,26 +261,30 @@ export function PembagianPage({
               tab === 'riwayat' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            C. Riwayat & Pemerataan
+            {isAdmin ? 'C. Riwayat & Pemerataan' : 'B. Riwayat & Pemerataan'}
           </button>
         </div>
 
         <div className="flex items-center gap-2 text-xs text-slate-600">
-          <span>Periode:</span>
-          <select
-            value={periode}
-            onChange={(e) => setPeriode(e.target.value)}
-            className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-          >
-            {PERIODE_OPTIONS.map((p) => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
+          <span>{isAdmin ? 'Periode:' : 'Mode Lihat Saja · Periode:'}</span>
+          {isAdmin ? (
+            <select
+              value={periode}
+              onChange={(e) => setPeriode(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
+            >
+              {PERIODE_OPTIONS.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+          ) : (
+            <span className="font-mono font-semibold text-slate-900">{activePeriode}</span>
+          )}
         </div>
       </div>
 
       {/* TAB A: Pembagian Manual */}
-      {tab === 'manual' && (
+      {isAdmin && tab === 'manual' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Control Panel */}
           <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -555,7 +504,9 @@ export function PembagianPage({
               </select>
             </div>
             <p className="text-xs text-slate-500">
-              Klik sel matriks untuk menetapkan atau memindahkan pengawas utama (maks. 1 pengawas aktif per sekolah).
+              {isAdmin
+                ? 'Klik sel matriks untuk menetapkan atau memindahkan pengawas utama (maks. 1 pengawas aktif per sekolah).'
+                : 'Tampilan lihat saja. Perubahan pembagian sekolah binaan dilakukan oleh Super Admin.'}
             </p>
           </div>
 
@@ -598,28 +549,45 @@ export function PembagianPage({
                             key={s.id}
                             className="p-1.5 text-center border-r border-slate-100"
                           >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPendingMatrixAction({
-                                  sekolah: s,
-                                  targetPengawas: p,
-                                  mode: isAssigned ? 'unassign' : 'assign',
-                                })
-                              }
-                              title={
-                                isAssigned
-                                  ? `Hapus penugasan ${s.namaSekolah} dari ${p.nama}`
-                                  : `Tetapkan ${s.namaSekolah} ke ${p.nama}`
-                              }
-                              className={`w-full h-9 rounded-md flex items-center justify-center transition-colors ${
-                                isAssigned
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                                  : 'text-slate-300 hover:bg-blue-50 hover:text-blue-700'
-                              }`}
-                            >
-                              {isAssigned ? <Check className="w-4 h-4 stroke-[2.5]" /> : <span>—</span>}
-                            </button>
+                            {isAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingMatrixAction({
+                                    sekolah: s,
+                                    targetPengawas: p,
+                                    mode: isAssigned ? 'unassign' : 'assign',
+                                  })
+                                }
+                                title={
+                                  isAssigned
+                                    ? `Hapus penugasan ${s.namaSekolah} dari ${p.nama}`
+                                    : `Tetapkan ${s.namaSekolah} ke ${p.nama}`
+                                }
+                                className={`w-full h-9 rounded-md flex items-center justify-center transition-colors ${
+                                  isAssigned
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                    : 'text-slate-300 hover:bg-blue-50 hover:text-blue-700'
+                                }`}
+                              >
+                                {isAssigned ? <Check className="w-4 h-4 stroke-[2.5]" /> : <span>—</span>}
+                              </button>
+                            ) : (
+                              <div
+                                title={
+                                  isAssigned
+                                    ? `${s.namaSekolah} dibina oleh ${p.nama}`
+                                    : 'Tidak ditugaskan'
+                                }
+                                className={`w-full h-9 rounded-md flex items-center justify-center ${
+                                  isAssigned
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'text-slate-300'
+                                }`}
+                              >
+                                {isAssigned ? <Check className="w-4 h-4 stroke-[2.5]" /> : <span>—</span>}
+                              </div>
+                            )}
                           </td>
                         );
                       })}

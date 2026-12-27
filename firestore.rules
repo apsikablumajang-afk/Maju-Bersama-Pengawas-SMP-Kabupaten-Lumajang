@@ -14,7 +14,7 @@ service cloud.firestore {
     // Global Hardened Helper Primitives
     // ------------------------------------------------------------------
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -33,10 +33,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function hasTokenEmail() {
+      return isVerified() && ('email' in request.auth.token) && (request.auth.token.email is string);
+    }
+
     function isBootstrapAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'apsikablumajang@gmail.com' ||
-        request.auth.token.email == 'apsikanlumajang@gmail.com'
+      return hasTokenEmail() && (
+        request.auth.token.email.lower() == 'apsikablumajang@gmail.com' ||
+        request.auth.token.email.lower() == 'apsikanlumajang@gmail.com'
       );
     }
 
@@ -338,10 +342,16 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isBootstrapAdmin() && userId == request.auth.uid && incoming().role == 'super_admin' && incoming().approvalStatus == 'active')
+          (
+            isBootstrapAdmin()
+            && userId == request.auth.uid
+            && incoming().role == 'super_admin'
+            && incoming().approvalStatus == 'active'
+          )
           || (
-            userId == request.auth.uid
-            && incoming().email == request.auth.token.email
+            hasTokenEmail()
+            && userId == request.auth.uid
+            && incoming().email.lower() == request.auth.token.email.lower()
             && incoming().role == 'pengawas'
             && incoming().approvalStatus == 'pending'
             && incoming().rejectionReason == ''
@@ -386,10 +396,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Pengawas (PII isolated: owner or admin only)
+    // 2. Pengawas (Admin full access; active pengawas read-only directory access)
     match /pengawas/{pengawasId} {
-      allow get: if isVerified() && isValidId(pengawasId) && (isAdmin() || existing().userId == request.auth.uid);
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow get: if isVerified() && isValidId(pengawasId) && (isAdmin() || isActivePengawas());
+      allow list: if isAdmin() || isActivePengawas();
 
       allow create: if isAdmin()
         && isValidId(pengawasId)
@@ -406,12 +416,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(pengawasId);
     }
 
-    // 3. Sekolah (Admin full access; active pengawas strictly only their assigned schools)
+    // 3. Sekolah (Admin full access; active pengawas read-only all, edit strictly only their assigned schools)
     match /sekolah/{sekolahId} {
-      allow get: if isVerified() && isValidId(sekolahId) && (
-        isAdmin() || (isActivePengawas() && existing().assignedPengawasUid == request.auth.uid)
-      );
-      allow list: if isAdmin() || (isVerified() && resource.data.assignedPengawasUid == request.auth.uid);
+      allow get: if isVerified() && isValidId(sekolahId) && (isAdmin() || isActivePengawas());
+      allow list: if isAdmin() || isActivePengawas();
 
       allow create: if isAdmin()
         && isValidId(sekolahId)
@@ -419,21 +427,38 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
+      allow update: if isVerified()
         && isValidId(sekolahId)
         && isValidSekolah(incoming())
+        && incoming().npsn == existing().npsn
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isActivePengawas()
+            && existing().assignedPengawasUid == request.auth.uid
+            && incoming().assignedPengawasId == existing().assignedPengawasId
+            && incoming().assignedPengawasUid == existing().assignedPengawasUid
+            && incoming().assignedPengawasNama == existing().assignedPengawasNama
+            && incoming().assignedPeriode == existing().assignedPeriode
+            && incoming().statusBinaan == existing().statusBinaan
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaSekolah', 'statusSekolah', 'alamat', 'desa', 'kecamatan',
+              'namaKepalaSekolah', 'nomorHp', 'email', 'jumlahSiswa',
+              'latitude', 'longitude', 'hasCoordinates', 'keterangan', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isAdmin() && isValidId(sekolahId);
     }
 
-    // 4. Pembagian Sekolah
+    // 4. Pembagian Sekolah (Admin full access; active pengawas read-only)
     match /pembagian_sekolah/{pembagianId} {
-      allow get: if isVerified() && isValidId(pembagianId) && (
-        isAdmin() || (isActivePengawas() && existing().pengawasUid == request.auth.uid)
-      );
-      allow list: if isAdmin() || (isVerified() && resource.data.pengawasUid == request.auth.uid);
+      allow get: if isVerified() && isValidId(pembagianId) && (isAdmin() || isActivePengawas());
+      allow list: if isAdmin() || isActivePengawas();
 
       allow create: if isAdmin()
         && isValidId(pembagianId)
@@ -452,15 +477,10 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(pembagianId);
     }
 
-    // 5. Riwayat Pembagian (Immutable)
+    // 5. Riwayat Pembagian (Immutable; Admin full read, active pengawas read-only)
     match /riwayat_pembagian/{riwayatId} {
-      allow get: if isVerified() && isValidId(riwayatId) && (
-        isAdmin()
-        || (isActivePengawas() && (existing().pengawasBaruUid == request.auth.uid || existing().pengawasLamaUid == request.auth.uid))
-      );
-      allow list: if isAdmin()
-        || (isVerified() && resource.data.pengawasBaruUid == request.auth.uid)
-        || (isVerified() && resource.data.pengawasLamaUid == request.auth.uid);
+      allow get: if isVerified() && isValidId(riwayatId) && (isAdmin() || isActivePengawas());
+      allow list: if isAdmin() || isActivePengawas();
 
       allow create: if isAdmin()
         && isValidId(riwayatId)
@@ -569,6 +589,14 @@ service cloud.firestore {
         && (
           isAdmin()
           || (incoming().tabelData == 'users' && incoming().aktivitas == 'Pendaftaran Akun Pengawas')
+          || (
+            isActivePengawas()
+            && incoming().tabelData == 'sekolah'
+            && incoming().aktivitas == 'Ubah Data Sekolah'
+            && isValidId(incoming().targetId)
+            && exists(/databases/$(database)/documents/sekolah/$(incoming().targetId))
+            && get(/databases/$(database)/documents/sekolah/$(incoming().targetId)).data.assignedPengawasUid == request.auth.uid
+          )
         );
 
       allow update, delete: if false;

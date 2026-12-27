@@ -22,7 +22,6 @@ import {
   MapPin,
   UserCheck,
   Clock,
-  ArrowRight,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -161,126 +160,7 @@ export function OverviewPage({
     [pengumumanList],
   );
 
-  // Pengawas personal dashboard view
-  if (!isAdmin) {
-    const myNegeri = schools.filter((s) => s.statusSekolah === 'Negeri').length;
-    const mySwasta = schools.filter((s) => s.statusSekolah === 'Swasta').length;
-    const myKecCount = new Set(schools.map((s) => s.kecamatan)).size;
-    const totalSiswa = schools.reduce((sum, s) => sum + (s.jumlahSiswa || 0), 0);
-
-    return (
-      <div className="space-y-6">
-        <div className="relative rounded-xl overflow-hidden bg-navy-900 text-white min-h-[168px] flex items-end">
-          <img
-            src={BANNER_IMAGE}
-            alt="Lanskap Kabupaten Lumajang"
-            referrerPolicy="no-referrer"
-            className="absolute inset-0 w-full h-full object-cover opacity-45"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-navy-950/90 via-navy-900/55 to-transparent" />
-          <div className="relative z-10 p-6 sm:p-8 w-full flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="text-xs font-medium text-blue-200 mb-1">
-                Dashboard Pengawas Sekolah · Periode {activePeriode}
-              </p>
-              <h2 className="text-2xl font-bold tracking-tight">{profile.fullName}</h2>
-              <p className="text-sm text-slate-200 mt-1">
-                {profile.jabatan || 'Pengawas Sekolah SMP'} · NIP <span className="font-mono">{profile.nip || '-'}</span>
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('laporan')}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-white text-navy-900 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap"
-            >
-              Unduh Daftar Binaan
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <StatCard label="Sekolah Binaan Saya" value={schools.length} icon={<School className="w-5 h-5 text-navy-800" />} />
-          <StatCard label="Sekolah Negeri" value={myNegeri} icon={<Landmark className="w-5 h-5 text-blue-700" />} />
-          <StatCard label="Sekolah Swasta" value={mySwasta} icon={<Building2 className="w-5 h-5 text-slate-600" />} />
-          <StatCard label="Kecamatan Binaan" value={myKecCount} sub={`${totalSiswa.toLocaleString('id-ID')} peserta didik`} icon={<MapPin className="w-5 h-5 text-emerald-700" />} />
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <h3 className="text-base font-semibold text-slate-900">Daftar Sekolah Binaan</h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('sekolah')}
-                className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
-              >
-                Lihat semua
-              </button>
-            </div>
-            {schools.length === 0 ? (
-              <div className="py-10 text-center text-sm text-slate-500">
-                Belum ada sekolah binaan yang ditetapkan untuk akun Anda pada periode ini.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-left text-xs font-medium text-slate-500">
-                      <th className="py-2.5 pr-3">NPSN</th>
-                      <th className="py-2.5 pr-3">Nama Sekolah</th>
-                      <th className="py-2.5 pr-3">Status</th>
-                      <th className="py-2.5 pr-3">Kecamatan</th>
-                      <th className="py-2.5">Kepala Sekolah</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {schools.slice(0, 8).map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 pr-3 font-mono text-xs tabular-nums text-slate-600">{s.npsn}</td>
-                        <td className="py-2.5 pr-3 font-medium text-slate-900">{s.namaSekolah}</td>
-                        <td className="py-2.5 pr-3 text-slate-600">{s.statusSekolah}</td>
-                        <td className="py-2.5 pr-3 text-slate-600">{s.kecamatan}</td>
-                        <td className="py-2.5 text-slate-600">{s.namaKepalaSekolah || '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          <div className="bg-white border border-slate-200 rounded-xl p-6">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <h3 className="text-base font-semibold text-slate-900">Pengumuman Terbaru</h3>
-              <button
-                type="button"
-                onClick={() => onNavigate('pengumuman')}
-                className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
-              >
-                Selengkapnya
-              </button>
-            </div>
-            {latestAnnouncements.length === 0 ? (
-              <p className="text-sm text-slate-500 py-8 text-center">Belum ada pengumuman resmi.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {latestAnnouncements.map((p) => (
-                  <div key={p.id} className="py-3 first:pt-0 last:pb-0">
-                    <p className="text-xs text-slate-500 mb-1">{p.tanggalPublikasi}</p>
-                    <p className="text-sm font-semibold text-slate-900">{p.judul}</p>
-                    <p className="text-xs text-slate-600 mt-1 line-clamp-2">{p.isi}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  // Super Admin Overview Dashboard
+  // Shared Overview Dashboard (Super Admin: full, Pengawas: read-only)
   return (
     <div className="space-y-6">
       {/* Subtle institutional hero banner */}
@@ -296,12 +176,13 @@ export function OverviewPage({
           <div>
             <p className="text-xs font-medium text-blue-200 mb-1">
               Dinas Pendidikan dan Kebudayaan Kabupaten Lumajang · Periode {activePeriode}
+              {!isAdmin ? ' · Mode Lihat Saja' : ''}
             </p>
             <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
               Ringkasan Wilayah Pengawasan SMP
             </h2>
           </div>
-          {stats.pendingUsers > 0 && (
+          {isAdmin && stats.pendingUsers > 0 && (
             <button
               type="button"
               onClick={() => onNavigate('pengawas')}
@@ -328,7 +209,7 @@ export function OverviewPage({
             onClick={() => onNavigate('pembagian')}
             className="text-xs font-semibold text-amber-900 hover:underline whitespace-nowrap"
           >
-            Atur Pembagian Wilayah →
+            {isAdmin ? 'Atur Pembagian Wilayah →' : 'Lihat Pembagian Wilayah →'}
           </button>
         </div>
       )}
@@ -341,24 +222,28 @@ export function OverviewPage({
             Basis Data Sekolah Masih Kosong
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto mb-5">
-            Tambahkan data satuan pendidikan SMP Kabupaten Lumajang secara manual atau import langsung dari berkas Excel.
+            {isAdmin
+              ? 'Tambahkan data satuan pendidikan SMP Kabupaten Lumajang secara manual atau import langsung dari berkas Excel.'
+              : 'Administrator Utama belum menambahkan data satuan pendidikan SMP Kabupaten Lumajang.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => onNavigate('sekolah')}
-              className="px-4 py-2 text-sm font-medium text-white bg-navy-900 hover:bg-navy-800 rounded-lg transition-colors whitespace-nowrap"
-            >
-              Kelola / Import Data Sekolah
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('pengawas')}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
-            >
-              Kelola Data Pengawas
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigate('sekolah')}
+                className="px-4 py-2 text-sm font-medium text-white bg-navy-900 hover:bg-navy-800 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Kelola / Import Data Sekolah
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('pengawas')}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Kelola Data Pengawas
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -375,7 +260,7 @@ export function OverviewPage({
         <StatCard label="Total Pengawas Sekolah" value={stats.totalPengawas} icon={<Users className="w-4 h-4 text-navy-800" />} />
         <StatCard label="Akun Pengawas Aktif" value={stats.pengawasAktif} accent="green" icon={<UserCheck className="w-4 h-4 text-emerald-700" />} />
         <StatCard label="Kecamatan Terpetakan" value={stats.kecamatanTerpetakan} sub="dari 21 kecamatan" icon={<MapPin className="w-4 h-4 text-blue-700" />} />
-        <StatCard label="Menunggu Persetujuan" value={stats.pendingUsers} accent={stats.pendingUsers > 0 ? 'amber' : undefined} icon={<Clock className="w-4 h-4 text-amber-700" />} />
+        <StatCard label="Menunggu Persetujuan" value={stats.pendingUsers} displayValue={isAdmin ? undefined : '—'} sub={isAdmin ? undefined : 'Khusus Super Admin'} accent={isAdmin && stats.pendingUsers > 0 ? 'amber' : undefined} icon={<Clock className="w-4 h-4 text-amber-700" />} />
       </div>
 
       {/* Filter Bar */}
@@ -567,7 +452,7 @@ export function OverviewPage({
             onClick={() => onNavigate('pembagian')}
             className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
           >
-            Kelola Pembagian Binaan →
+            {isAdmin ? 'Kelola Pembagian Binaan →' : 'Lihat Pembagian Binaan →'}
           </button>
         </div>
 
@@ -619,6 +504,31 @@ export function OverviewPage({
           </div>
         )}
       </div>
+
+      {/* Latest Announcements for Pengawas & Admin */}
+      {latestAnnouncements.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6">
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <h3 className="text-base font-semibold text-slate-900">Pengumuman Resmi Terbaru</h3>
+            <button
+              type="button"
+              onClick={() => onNavigate('pengumuman')}
+              className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
+            >
+              Selengkapnya →
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {latestAnnouncements.map((p) => (
+              <div key={p.id} className="border border-slate-200 rounded-lg p-4">
+                <p className="text-[11px] text-slate-500 mb-1">{p.tanggalPublikasi}</p>
+                <p className="text-sm font-semibold text-slate-900 mb-1 line-clamp-1">{p.judul}</p>
+                <p className="text-xs text-slate-600 line-clamp-2">{p.isi}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -626,12 +536,14 @@ export function OverviewPage({
 function StatCard({
   label,
   value,
+  displayValue,
   sub,
   icon,
   accent,
 }: {
   label: string;
   value: number;
+  displayValue?: string;
   sub?: string;
   icon: React.ReactNode;
   accent?: 'green' | 'amber';
@@ -651,7 +563,7 @@ function StatCard({
       </div>
       <div>
         <p className={`text-2xl font-bold font-mono tabular-nums tracking-tight ${valueColor}`}>
-          {value.toLocaleString('id-ID')}
+          {displayValue ?? value.toLocaleString('id-ID')}
         </p>
         {sub && <p className="text-[11px] text-slate-400 mt-0.5">{sub}</p>}
       </div>

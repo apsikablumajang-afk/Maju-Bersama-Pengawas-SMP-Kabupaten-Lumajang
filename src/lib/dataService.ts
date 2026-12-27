@@ -109,32 +109,42 @@ export async function bootstrapSuperAdmin(
   photoURL: string,
 ): Promise<UserProfile> {
   const path = `users/${uid}`;
+  const trimmedName = (displayName || '').trim();
+  const safeName = (trimmedName.length >= 2 ? trimmedName : 'Administrator Utama').slice(0, 120);
+  const safeEmail = (email || '').trim().toLowerCase().slice(0, 150);
+
+  const data = {
+    uid,
+    fullName: safeName,
+    email: safeEmail,
+    nip: '',
+    nik: '',
+    pangkat: '',
+    jabatan: 'Super Admin Dinas Pendidikan',
+    jenjang: 'SMP',
+    nomorHp: '',
+    kecamatanTugas: 'Lumajang',
+    photoUrl: (photoURL || '').trim().slice(0, 500),
+    role: 'super_admin' as const,
+    approvalStatus: 'active' as const,
+    rejectionReason: '',
+    notifEnabled: true,
+    keterangan: 'Akun administrator utama terverifikasi.',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    const data = {
-      uid,
-      fullName: (displayName || 'Administrator Utama').slice(0, 120),
-      email: email.slice(0, 150),
-      nip: '',
-      nik: '',
-      pangkat: '',
-      jabatan: 'Super Admin Dinas Pendidikan',
-      jenjang: 'SMP',
-      nomorHp: '',
-      kecamatanTugas: 'Lumajang',
-      photoUrl: (photoURL || '').slice(0, 500),
-      role: 'super_admin' as const,
-      approvalStatus: 'active' as const,
-      rejectionReason: '',
-      notifEnabled: true,
-      keterangan: 'Akun administrator utama terverifikasi.',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
     await setDoc(doc(db, 'users', uid), data);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+
+  try {
     const created = await getDoc(doc(db, 'users', uid));
     return { id: created.id, ...(created.data() as Omit<UserProfile, 'id'>) };
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
+    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 

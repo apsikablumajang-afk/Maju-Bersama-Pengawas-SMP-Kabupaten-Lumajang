@@ -19,8 +19,6 @@ import {
   exportFullPackageExcel,
   exportGenericExcel,
   exportGenericPDF,
-  exportSekolahExcel,
-  exportSekolahPDF,
   exportSuratPenetapanPDF,
 } from '../lib/exportUtils';
 
@@ -60,7 +58,6 @@ export function LaporanPage({
   riwayat,
   activePeriode,
 }: LaporanPageProps) {
-  const isAdmin = profile.role === 'super_admin';
   const [report, setReport] = useState<ReportKey>('binaan_pengawas');
   const [filterKec, setFilterKec] = useState('');
 
@@ -188,80 +185,7 @@ export function LaporanPage({
     );
   };
 
-  // Pengawas Download View
-  if (!isAdmin) {
-    return (
-      <div className="space-y-5">
-        <div className="bg-white border border-slate-200 rounded-xl p-6">
-          <h2 className="text-lg font-bold text-slate-900 mb-1">Unduh Daftar Sekolah Binaan</h2>
-          <p className="text-sm text-slate-600 mb-5">
-            Unduh rekap resmi daftar sekolah binaan Anda ({schools.length} sekolah) dalam format Excel atau PDF kedinasan.
-          </p>
-          <div className="flex flex-wrap gap-3">
-            <button
-              type="button"
-              onClick={() => exportSekolahExcel(schools, `sekolah-binaan-${profile.nip || 'pengawas'}.xlsx`)}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              Unduh Excel (.xlsx)
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                exportSekolahPDF(
-                  schools,
-                  'Daftar Sekolah Binaan Pengawas SMP',
-                  `${profile.fullName} · NIP ${profile.nip || '-'} · Periode ${activePeriode}`,
-                )
-              }
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg"
-            >
-              <FileText className="w-4 h-4" />
-              Unduh PDF Resmi
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg"
-            >
-              <Printer className="w-4 h-4" />
-              Cetak
-            </button>
-          </div>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
-                <th className="px-4 py-3">No</th>
-                <th className="px-4 py-3">NPSN</th>
-                <th className="px-4 py-3">Nama Sekolah</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Kecamatan</th>
-                <th className="px-4 py-3">Kepala Sekolah</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {schools.map((s, idx) => (
-                <tr key={s.id}>
-                  <td className="px-4 py-2.5 text-xs text-slate-500 tabular-nums">{idx + 1}</td>
-                  <td className="px-4 py-2.5 font-mono text-xs tabular-nums">{s.npsn}</td>
-                  <td className="px-4 py-2.5 font-medium text-slate-900">{s.namaSekolah}</td>
-                  <td className="px-4 py-2.5 text-xs">{s.statusSekolah}</td>
-                  <td className="px-4 py-2.5 text-xs">{s.kecamatan}</td>
-                  <td className="px-4 py-2.5 text-xs">{s.namaKepalaSekolah || '-'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    );
-  }
-
-  // Super Admin Reporting Suite
+  // Shared Reporting Suite (read-only)
   return (
     <div className="space-y-5">
       {/* Quick official documents */}
