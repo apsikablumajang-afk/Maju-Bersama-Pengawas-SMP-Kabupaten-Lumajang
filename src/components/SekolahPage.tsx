@@ -41,6 +41,8 @@ import { ConfirmModal } from './ConfirmModal';
 interface SekolahPageProps {
   profile: UserProfile;
   schools: Sekolah[];
+  activePeriodId: string;
+  activePeriode: string;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -61,7 +63,14 @@ const EMPTY_FORM: SekolahInput = {
   keterangan: '',
 };
 
-export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPageProps) {
+export function SekolahPage({
+  profile,
+  schools,
+  activePeriodId,
+  activePeriode,
+  onRefresh,
+  onToast,
+}: SekolahPageProps) {
   const isAdmin = profile.role === 'super_admin';
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -166,14 +175,14 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
           onToast('error', 'Akses Dibatasi', 'Anda hanya dapat mengubah data sekolah binaan yang ditugaskan kepada Anda.');
           return;
         }
-        await updateSekolah(profile, editing, payload);
+        await updateSekolah(profile, editing, payload, activePeriodId);
         onToast('success', 'Data Sekolah Diperbarui', form.namaSekolah);
       } else {
         if (!isAdmin) {
           onToast('error', 'Akses Dibatasi', 'Hanya Super Admin yang dapat menambah data sekolah baru.');
           return;
         }
-        await createSekolah(profile, payload);
+        await createSekolah(profile, payload, activePeriodId);
         onToast('success', 'Sekolah Ditambahkan', `${form.namaSekolah} berhasil disimpan.`);
       }
       setFormOpen(false);
@@ -189,7 +198,7 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await deleteSekolah(profile, deleteTarget);
+      await deleteSekolah(profile, deleteTarget, activePeriodId);
       onToast('success', 'Data Sekolah Dihapus', deleteTarget.namaSekolah);
       setDeleteTarget(null);
       await onRefresh();
@@ -220,7 +229,7 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
     if (!importPreview) return;
     setImporting(true);
     try {
-      const result = await importSekolahBatch(profile, importPreview);
+      const result = await importSekolahBatch(profile, importPreview, activePeriodId);
       setImportPreview(null);
       await onRefresh();
       onToast(
@@ -245,8 +254,8 @@ export function SekolahPage({ profile, schools, onRefresh, onToast }: SekolahPag
           </h2>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
             {isAdmin
-              ? `Menampilkan ${filtered.length} dari ${schools.length} sekolah`
-              : `Menampilkan ${filtered.length} dari ${schools.length} sekolah · ${myAssignedCount} sekolah binaan dapat Anda perbarui`}
+              ? `Periode ${activePeriode} · Menampilkan ${filtered.length} dari ${schools.length} sekolah`
+              : `Periode ${activePeriode} · Menampilkan ${filtered.length} dari ${schools.length} sekolah · ${myAssignedCount} sekolah binaan dapat Anda perbarui`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

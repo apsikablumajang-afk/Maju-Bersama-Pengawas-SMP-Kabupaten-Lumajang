@@ -15,6 +15,7 @@ interface PermohonanPageProps {
   profile: UserProfile;
   items: Permohonan[];
   schools: Sekolah[];
+  activePeriodId: string;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -23,6 +24,7 @@ export function PermohonanPage({
   profile,
   items,
   schools,
+  activePeriodId,
   onRefresh,
   onToast,
 }: PermohonanPageProps) {
@@ -50,13 +52,17 @@ export function PermohonanPage({
     const selectedSchool = schools.find((s) => s.id === sekolahId);
     setSubmitting(true);
     try {
-      await createPermohonan(profile, {
-        jenis,
-        sekolahId: selectedSchool?.id || '',
-        namaSekolah: selectedSchool?.namaSekolah || '',
-        judul,
-        pesan,
-      });
+      await createPermohonan(
+        profile,
+        {
+          jenis,
+          sekolahId: selectedSchool?.id || '',
+          namaSekolah: selectedSchool?.namaSekolah || '',
+          judul,
+          pesan,
+        },
+        activePeriodId,
+      );
       setJudul('');
       setPesan('');
       setSekolahId('');
@@ -73,7 +79,7 @@ export function PermohonanPage({
     if (!activeItem) return;
     setResponding(true);
     try {
-      await respondPermohonan(profile, activeItem, responseStatus, tanggapan);
+      await respondPermohonan(profile, activeItem, responseStatus, tanggapan, activePeriodId);
       setActiveItem(null);
       setTanggapan('');
       await onRefresh();

@@ -1,34 +1,52 @@
-import React, { useEffect, useState } from 'react';
-import { Save, ShieldCheck, Calendar, Plus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Save,
+  ShieldCheck,
+  Calendar,
+  Plus,
+  CheckCircle2,
+  DatabaseBackup,
+  ArrowRightLeft,
+} from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
   KECAMATAN_LUMAJANG,
   PANGKAT_GOLONGAN_OPTIONS,
-  PERIODE_OPTIONS,
   STATUS_LABELS,
-  mergePeriodeOptions,
+  toPeriodId,
+  type LegacyMigrationSummary,
+  type SupervisionPeriod,
   type UserProfile,
 } from '../types';
-import { saveActivePeriode, saveCustomPeriodes, updateOwnProfile } from '../lib/dataService';
+import {
+  activatePeriod,
+  createPeriod,
+  migrateLegacyDataToPeriod,
+  updateOwnProfile,
+} from '../lib/dataService';
 import { extractFriendlyError } from '../lib/firebase';
 
 interface ProfilPageProps {
   profile: UserProfile;
+  periods: SupervisionPeriod[];
+  activePeriodId: string;
   activePeriode: string;
-  customPeriodes?: string[];
+  legacyStatus?: LegacyMigrationSummary | null;
   onProfileUpdated: () => Promise<void>;
-  onPeriodeUpdated: (p: string) => void;
-  onCustomPeriodesUpdated?: (list: string[]) => void;
+  onPeriodChanged: (nextPeriodId?: string, nextPeriodName?: string) => Promise<void>;
+  onLegacyMigrated: (targetPeriodId: string) => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
 
 export function ProfilPage({
   profile,
+  periods,
+  activePeriodId,
   activePeriode,
-  customPeriodes = [],
+  legacyStatus,
   onProfileUpdated,
-  onPeriodeUpdated,
-  onCustomPeriodesUpdated,
+  onPeriodChanged,
+  onLegacyMigrated,
   onToast,
 }: ProfilPageProps) {
   const isAdmin = profile.role === 'super_admin';
@@ -42,15 +60,29 @@ export function ProfilPage({
   const [notifEnabled, setNotifEnabled] = useState(profile.notifEnabled !== false);
   const [saving, setSaving] = useState(false);
 
-  const [periodeInput, setPeriodeInput] = useState(activePeriode);
   const [manualPeriode, setManualPeriode] = useState('');
+  const [activateOnCreate, setActivateOnCreate] = useState(false);
   const [savingPeriode, setSavingPeriode] = useState(false);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
+
+  const suggestedTargetId = useMemo(() => {
+    if (!periods.length) return activePeriodId;
+    if (legacyStatus?.suggestedPeriodName) {
+      const targetId = toPeriodId(legacyStatus.suggestedPeriodName);
+      const exact = periods.find((p) => p.periodId === targetId);
+      if (exact) return exact.periodId;
+    }
+    const p2026 = periods.find((p) => p.periodName === '2026' || p.periodId === toPeriodId('2026'));
+    if (p2026) return p2026.periodId;
+    return activePeriodId;
+  }, [periods, activePeriodId, legacyStatus?.suggestedPeriodName]);
+
+  const [migrationTargetId, setMigrationTargetId] = useState(suggestedTargetId);
+  const [migrating, setMigrating] = useState(false);
 
   useEffect(() => {
-    setPeriodeInput(activePeriode);
-  }, [activePeriode]);
-
-  const periodeOptions = mergePeriodeOptions(customPeriodes, activePeriode);
+    setMigrationTargetId(suggestedTargetId);
+  }, [suggestedTargetId]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,16 +114,21 @@ export function ProfilPage({
     }
   };
 
-  const handleSavePeriode = async () => {
-    setSavingPeriode(true);
+  const handleActivatePeriod = async (target: SupervisionPeriod) => {
+    if (target.periodId === activePeriodId) return;
+    setActivatingId(target.periodId);
     try {
-      await saveActivePeriode(profile, periodeInput);
-      onPeriodeUpdated(periodeInput);
-      onToast('success', 'Periode Diperbarui', `Periode aktif diubah menjadi ${periodeInput}.`);
+      await activatePeriod(profile, target);
+      await onPeriodChanged(target.periodId, target.periodName);
+      onToast(
+        'success',
+        'Periode Aktif Diubah',
+        `Seluruh data operasional kini menggunakan ruang penyimpanan periode ${target.periodName}.`,
+      );
     } catch (err) {
-      onToast('error', 'Gagal Menyimpan Periode', extractFriendlyError(err));
+      onToast('error', 'Gagal Mengaktifkan Periode', extractFriendlyError(err));
     } finally {
-      setSavingPeriode(false);
+      setActivatingId(null);
     }
   };
 
@@ -99,7 +136,7 @@ export function ProfilPage({
     e.preventDefault();
     const cleaned = manualPeriode.replace(/\|/g, ' ').trim();
     if (cleaned.length < 2) {
-      onToast('warning', 'Periode Terlalu Pendek', 'Tuliskan nama periode minimal 2 karakter, contoh: 2028/2029.');
+      onToast('warning', 'Periode Terlalu Pendek', 'Tuliskan nama periode minimal 2 karakter, contoh: 2028 atau 2028/2029.');
       return;
     }
     if (cleaned.length > 40) {
@@ -109,16 +146,23 @@ export function ProfilPage({
 
     setSavingPeriode(true);
     try {
-      const isDefault = (PERIODE_OPTIONS as readonly string[]).includes(cleaned);
-      if (!isDefault && !customPeriodes.includes(cleaned)) {
-        const updatedList = await saveCustomPeriodes(profile, [...customPeriodes, cleaned]);
-        onCustomPeriodesUpdated?.(updatedList);
-      }
-      await saveActivePeriode(profile, cleaned);
-      onPeriodeUpdated(cleaned);
-      setPeriodeInput(cleaned);
+      const created = await createPeriod(profile, cleaned, activateOnCreate);
       setManualPeriode('');
-      onToast('success', 'Periode Ditambahkan & Diaktifkan', `Periode aktif sekarang adalah ${cleaned}.`);
+      if (activateOnCreate) {
+        await onPeriodChanged(created.periodId, created.periodName);
+        onToast(
+          'success',
+          'Periode Baru Dibuat & Diaktifkan',
+          `Ruang penyimpanan kosong periode ${created.periodName} siap digunakan.`,
+        );
+      } else {
+        await onPeriodChanged();
+        onToast(
+          'success',
+          'Periode Baru Ditambahkan',
+          `Ruang penyimpanan kosong periode ${created.periodName} berhasil dibuat tanpa menyalin data lama.`,
+        );
+      }
     } catch (err) {
       onToast('error', 'Gagal Menambahkan Periode', extractFriendlyError(err));
     } finally {
@@ -126,21 +170,25 @@ export function ProfilPage({
     }
   };
 
-  const handleRemoveCustomPeriode = async (target: string) => {
-    if (target === activePeriode) {
-      onToast('warning', 'Periode Sedang Aktif', 'Pilih periode aktif lain terlebih dahulu sebelum menghapus periode ini.');
+  const handleMigrateLegacy = async () => {
+    const targetPeriod = periods.find((p) => p.periodId === migrationTargetId);
+    if (!targetPeriod) {
+      onToast('warning', 'Pilih Periode Tujuan', 'Pilih periode tahun pengawasan tujuan terlebih dahulu.');
       return;
     }
-    setSavingPeriode(true);
+    setMigrating(true);
     try {
-      const next = customPeriodes.filter((item) => item !== target);
-      const updated = await saveCustomPeriodes(profile, next);
-      onCustomPeriodesUpdated?.(updated);
-      onToast('info', 'Periode Dihapus', `"${target}" dihapus dari daftar pilihan.`);
+      const res = await migrateLegacyDataToPeriod(profile, targetPeriod);
+      await onLegacyMigrated(targetPeriod.periodId);
+      onToast(
+        'success',
+        'Migrasi Data Lama Berhasil',
+        `${res.migratedCount} dokumen berhasil disalin ke periode ${targetPeriod.periodName}. Cadangan data lama tetap aman tersimpan.`,
+      );
     } catch (err) {
-      onToast('error', 'Gagal Menghapus Periode', extractFriendlyError(err));
+      onToast('error', 'Gagal Memigrasikan Data', extractFriendlyError(err));
     } finally {
-      setSavingPeriode(false);
+      setMigrating(false);
     }
   };
 
@@ -275,55 +323,113 @@ export function ProfilPage({
         </form>
       </div>
 
-      {/* Admin Portal Settings */}
-      {isAdmin && (
+      {/* Admin Portal Settings: Isolated Multi-Period Storage Manager */}
+      {isAdmin ? (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-1.5">
               <Calendar className="w-4 h-4 text-navy-900" />
               <h3 className="text-sm font-semibold text-slate-900">Pengaturan Periode Tahun Pengawasan</h3>
             </div>
-            <p className="text-xs text-slate-500">
-              Periode aktif digunakan sebagai acuan default pada pembagian sekolah binaan dan laporan resmi. Anda dapat memilih dari daftar atau menambahkan periode secara manual.
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Setiap periode memiliki ruang penyimpanan data tersendiri dan tidak saling bercampur. Mengganti periode aktif akan memperbarui tampilan data seluruh menu operasional secara serentak. Pengaturan profil tetap bersifat global.
             </p>
           </div>
 
+          {/* Available periods table */}
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Pilih Periode Tersedia
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
-              <select
-                value={periodeInput}
-                onChange={(e) => setPeriodeInput(e.target.value)}
-                className="px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
-              >
-                {periodeOptions.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={savingPeriode}
-                onClick={handleSavePeriode}
-                className="px-4 py-2 text-sm font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg disabled:opacity-60"
-              >
-                {savingPeriode ? 'Menyimpan...' : 'Terapkan Periode'}
-              </button>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-medium text-slate-700">
+                Daftar Periode Tersedia ({periods.length})
+              </span>
+              <span className="text-[11px] text-slate-500">
+                Aktif saat ini: <span className="font-mono font-semibold text-slate-900">{activePeriode}</span>
+              </span>
+            </div>
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-left font-semibold text-slate-600">
+                    <th className="px-4 py-2.5">Periode</th>
+                    <th className="px-4 py-2.5">Rentang Tahun</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {periods.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-5 text-center text-slate-500">
+                        Belum ada periode terdaftar.
+                      </td>
+                    </tr>
+                  ) : (
+                    periods.map((p) => {
+                      const isCurrent = p.periodId === activePeriodId;
+                      const yearText =
+                        p.startYear && p.endYear && p.startYear !== p.endYear
+                          ? `${p.startYear}–${p.endYear}`
+                          : p.startYear
+                            ? `${p.startYear}`
+                            : '-';
+                      return (
+                        <tr key={p.periodId} className={isCurrent ? 'bg-blue-50/40' : 'hover:bg-slate-50'}>
+                          <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
+                            {p.periodName}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-slate-600 tabular-nums">
+                            {yearText}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {isCurrent ? (
+                              <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Aktif
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">Tidak Aktif</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            {isCurrent ? (
+                              <span className="text-[11px] font-medium text-blue-800">Digunakan</span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={activatingId === p.periodId || savingPeriode}
+                                onClick={() => handleActivatePeriod(p)}
+                                className="px-3 py-1 text-[11px] font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-md disabled:opacity-50"
+                              >
+                                {activatingId === p.periodId ? 'Mengaktifkan...' : 'Aktifkan'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
 
-          <form onSubmit={handleAddManualPeriode} className="pt-4 border-t border-slate-100">
-            <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              Tambah Periode Manual
-            </label>
+          {/* Add new isolated period */}
+          <form onSubmit={handleAddManualPeriode} className="pt-4 border-t border-slate-100 space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Tambah Periode Baru (Manual)
+              </label>
+              <p className="text-[11px] text-slate-500">
+                Periode baru selalu dimulai dalam kondisi kosong tanpa menyalin data dari periode sebelumnya.
+              </p>
+            </div>
             <div className="flex flex-wrap items-center gap-3">
               <input
                 type="text"
                 maxLength={40}
                 value={manualPeriode}
                 onChange={(e) => setManualPeriode(e.target.value)}
-                placeholder="Contoh: 2028/2029 atau 2026/2027 Ganjil"
+                placeholder="Contoh: 2028 atau 2028/2029"
                 className="flex-1 min-w-[220px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
               <button
@@ -332,43 +438,98 @@ export function ProfilPage({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-navy-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg disabled:opacity-50 whitespace-nowrap"
               >
                 <Plus className="w-4 h-4" />
-                Tambah & Terapkan
+                {savingPeriode
+                  ? 'Menyimpan...'
+                  : activateOnCreate
+                    ? 'Tambah & Aktifkan'
+                    : 'Tambah Periode'}
               </button>
             </div>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={activateOnCreate}
+                onChange={(e) => setActivateOnCreate(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              Langsung aktifkan setelah periode dibuat
+            </label>
           </form>
 
-          {customPeriodes.length > 0 && (
-            <div className="pt-3 border-t border-slate-100">
-              <p className="text-[11px] font-medium text-slate-500 mb-2">
-                Periode tambahan yang tersimpan:
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {customPeriodes.map((item) => (
-                  <span
-                    key={item}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-mono rounded-lg border ${
-                      item === activePeriode
-                        ? 'bg-blue-50 border-blue-200 text-blue-900 font-semibold'
-                        : 'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}
+          {/* Safe Admin-Verified Legacy Migration Box */}
+          {legacyStatus?.hasLegacyData && !legacyStatus.migrated && (
+            <div className="pt-4 border-t border-slate-100">
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <DatabaseBackup className="w-4 h-4 text-amber-800 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-950 leading-relaxed">
+                    <p className="font-semibold">
+                      Ditemukan Data Lama di Penyimpanan Sebelumnya ({legacyStatus.total} dokumen)
+                    </p>
+                    <p className="text-amber-900/90 mt-0.5">
+                      Sekolah: <span className="font-mono font-semibold">{legacyStatus.counts.sekolah}</span> · Pengawas: <span className="font-mono font-semibold">{legacyStatus.counts.pengawas}</span> · Pembagian: <span className="font-mono font-semibold">{legacyStatus.counts.pembagian_sekolah}</span> · Riwayat: <span className="font-mono font-semibold">{legacyStatus.counts.riwayat_pembagian}</span> · Pengumuman: <span className="font-mono font-semibold">{legacyStatus.counts.pengumuman}</span> · Permohonan: <span className="font-mono font-semibold">{legacyStatus.counts.permohonan}</span>.
+                    </p>
+                    <p className="text-amber-900/85 mt-1">
+                      Pilih periode tujuan untuk menyalin data lama tersebut. Data asli tetap tersimpan aman sebagai cadangan dan tidak akan dihapus.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <select
+                    value={migrationTargetId}
+                    onChange={(e) => setMigrationTargetId(e.target.value)}
+                    className="px-3 py-1.5 text-xs font-mono bg-white border border-amber-300 rounded-lg text-slate-900"
                   >
-                    {item}
-                    {item !== activePeriode && (
-                      <button
-                        type="button"
-                        disabled={savingPeriode}
-                        onClick={() => handleRemoveCustomPeriode(item)}
-                        title={`Hapus periode ${item}`}
-                        className="text-slate-400 hover:text-red-700 disabled:opacity-50"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </span>
-                ))}
+                    {periods.map((p) => (
+                      <option key={p.periodId} value={p.periodId}>
+                        Periode {p.periodName}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={migrating || !migrationTargetId}
+                    onClick={handleMigrateLegacy}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-800 hover:bg-amber-900 rounded-lg disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    {migrating ? 'Menyalin Data...' : 'Pindahkan Salinan ke Periode Terpilih'}
+                  </button>
+                </div>
               </div>
             </div>
           )}
+
+          {legacyStatus?.migrated && (
+            <div className="pt-3 border-t border-slate-100">
+              <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3.5 py-2.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Data lama telah disalin ke ruang periode{' '}
+                  <strong className="font-mono">
+                    {periods.find((p) => p.periodId === legacyStatus.migratedToPeriodId)?.periodName ||
+                      legacyStatus.migratedToPeriodId}
+                  </strong>
+                  . Cadangan penyimpanan awal tetap terjaga.
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Calendar className="w-5 h-5 text-navy-900 shrink-0" />
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Periode Tahun Pengawasan Aktif</p>
+              <p className="text-xs text-slate-500">
+                Pengaturan periode dikelola oleh Super Admin. Profil akun Anda tetap tersimpan lintas periode.
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1 text-xs font-mono font-semibold text-slate-900 bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap">
+            {activePeriode}
+          </span>
         </div>
       )}
 

@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
+  doc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
@@ -15,18 +17,22 @@ import {
   signInWithGoogle,
 } from './lib/firebase';
 import {
+  bootstrapPeriodsIfNeeded,
   bootstrapSuperAdmin,
-  fetchActivePeriode,
-  fetchCustomPeriodes,
+  detectLegacyMigrationStatus,
+  fetchActivePeriodState,
+  fetchPeriods,
   fetchUserProfile,
   isBootstrapAdminEmail,
   markAllNotificationsRead,
   markNotificationRead,
+  periodCol,
 } from './lib/dataService';
 import {
   DEFAULT_PERIODE,
-  mergePeriodeOptions,
+  toPeriodId,
   type AuditLog,
+  type LegacyMigrationSummary,
   type NavMenuKey,
   type Notifikasi,
   type PembagianSekolah,
@@ -35,6 +41,7 @@ import {
   type Permohonan,
   type RiwayatPembagian,
   type Sekolah,
+  type SupervisionPeriod,
   type UserProfile,
 } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -64,17 +71,30 @@ function PortalApp() {
   const [dataLoading, setDataLoading] = useState(false);
 
   const [activeMenu, setActiveMenu] = useState<NavMenuKey>('ringkasan');
+  const [periods, setPeriods] = useState<SupervisionPeriod[]>([]);
+  const [activePeriodId, setActivePeriodId] = useState<string>(() => toPeriodId(DEFAULT_PERIODE));
   const [activePeriode, setActivePeriode] = useState<string>(DEFAULT_PERIODE);
-  const [customPeriodes, setCustomPeriodes] = useState<string[]>([]);
+  const [legacyStatus, setLegacyStatus] = useState<LegacyMigrationSummary | null>(null);
 
-  // Domain state loaded securely from Firestore
+  const activePeriodIdRef = useRef<string>(toPeriodId(DEFAULT_PERIODE));
+  const profileRef = useRef<UserProfile | null>(null);
+  useEffect(() => {
+    activePeriodIdRef.current = activePeriodId;
+  }, [activePeriodId]);
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  // Period-isolated operational data (switches synchronously when activePeriodId changes)
   const [schools, setSchools] = useState<Sekolah[]>([]);
   const [pengawasList, setPengawasList] = useState<Pengawas[]>([]);
-  const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [assignments, setAssignments] = useState<PembagianSekolah[]>([]);
   const [riwayat, setRiwayat] = useState<RiwayatPembagian[]>([]);
   const [pengumumanList, setPengumumanList] = useState<Pengumuman[]>([]);
   const [permohonanList, setPermohonanList] = useState<Permohonan[]>([]);
+
+  // Global account/system data (never changes when switching period)
+  const [usersList, setUsersList] = useState<UserProfile[]>([]);
   const [notifications, setNotifications] = useState<Notifikasi[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
 
@@ -91,7 +111,91 @@ function PortalApp() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Load workspace data based on verified role (bounded queries, no unfiltered scans)
+  const loadPeriodOperationalData = useCallback(
+    async (userProfile: UserProfile, targetPeriodId: string) => {
+      const isAdmin = userProfile.role === 'super_admin';
+      const uid = userProfile.uid;
+
+      const [
+        sekolahSnap,
+        pengawasSnap,
+        pembagianSnap,
+        riwayatSnap,
+        pengumumanSnap,
+        permohonanSnap,
+      ] = await Promise.all([
+        getDocs(query(periodCol(targetPeriodId, 'sekolah'), limit(500))),
+        getDocs(query(periodCol(targetPeriodId, 'pengawas'), limit(300))),
+        getDocs(query(periodCol(targetPeriodId, 'pembagian_sekolah'), limit(500))),
+        getDocs(query(periodCol(targetPeriodId, 'riwayat_pembagian'), limit(300))),
+        isAdmin
+          ? getDocs(query(periodCol(targetPeriodId, 'pengumuman'), limit(100)))
+          : getDocs(
+              query(
+                periodCol(targetPeriodId, 'pengumuman'),
+                where('status', '==', 'dipublikasikan'),
+                limit(100),
+              ),
+            ),
+        isAdmin
+          ? getDocs(query(periodCol(targetPeriodId, 'permohonan'), limit(200)))
+          : getDocs(
+              query(
+                periodCol(targetPeriodId, 'permohonan'),
+                where('userId', '==', uid),
+                limit(100),
+              ),
+            ),
+      ]);
+
+      setSchools(
+        sekolahSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
+          .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah)),
+      );
+      setPengawasList(
+        pengawasSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
+          .sort((a, b) => a.nama.localeCompare(b.nama)),
+      );
+      setAssignments(
+        sortByCreatedDesc(
+          pembagianSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<PembagianSekolah, 'id'>),
+          })),
+        ),
+      );
+      setRiwayat(
+        riwayatSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<RiwayatPembagian, 'id'>) }))
+          .sort(
+            (a, b) =>
+              (b.tanggalPerubahan?.toMillis?.() || 0) -
+              (a.tanggalPerubahan?.toMillis?.() || 0),
+          ),
+      );
+      setPengumumanList(
+        sortByCreatedDesc(
+          pengumumanSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Pengumuman, 'id'>),
+          })),
+        ),
+      );
+      setPermohonanList(
+        sortByCreatedDesc(
+          permohonanSnap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Permohonan, 'id'>),
+          })),
+        ),
+      );
+    },
+    [],
+  );
+
+  // Load workspace data based on verified role (global + active period operational subcollections)
   const loadWorkspaceData = useCallback(
     async (userProfile: UserProfile) => {
       if (userProfile.approvalStatus !== 'active') return;
@@ -99,75 +203,32 @@ function PortalApp() {
       const isAdmin = userProfile.role === 'super_admin';
 
       try {
-        const [periodeVal, customList] = await Promise.all([
-          fetchActivePeriode(),
-          fetchCustomPeriodes(),
-        ]);
-        setActivePeriode(periodeVal);
-        setCustomPeriodes(customList);
+        let resolvedPeriodId = activePeriodIdRef.current;
+        let resolvedPeriodName = activePeriode;
 
         if (isAdmin) {
-          const [
-            sekolahSnap,
-            pengawasSnap,
-            usersSnap,
-            pembagianSnap,
-            riwayatSnap,
-            pengumumanSnap,
-            permohonanSnap,
-            notifOwnSnap,
-            notifAdminSnap,
-            auditSnap,
-          ] = await Promise.all([
-            getDocs(query(collection(db, 'sekolah'), limit(500))),
-            getDocs(query(collection(db, 'pengawas'), limit(300))),
+          const [periodBoot, migrationSummary] = await Promise.all([
+            bootstrapPeriodsIfNeeded(userProfile),
+            detectLegacyMigrationStatus(),
+          ]);
+          setPeriods(periodBoot.periods);
+          setActivePeriodId(periodBoot.activePeriodId);
+          setActivePeriode(periodBoot.activePeriodName);
+          activePeriodIdRef.current = periodBoot.activePeriodId;
+          resolvedPeriodId = periodBoot.activePeriodId;
+          resolvedPeriodName = periodBoot.activePeriodName;
+          setLegacyStatus(migrationSummary);
+
+          const [usersSnap, notifOwnSnap, notifAdminSnap, auditSnap] = await Promise.all([
             getDocs(query(collection(db, 'users'), limit(300))),
-            getDocs(query(collection(db, 'pembagian_sekolah'), limit(500))),
-            getDocs(query(collection(db, 'riwayat_pembagian'), limit(300))),
-            getDocs(query(collection(db, 'pengumuman'), limit(100))),
-            getDocs(query(collection(db, 'permohonan'), limit(200))),
             getDocs(query(collection(db, 'notifikasi'), where('userId', '==', userProfile.uid), limit(50))),
             getDocs(query(collection(db, 'notifikasi'), where('userId', '==', 'ADMIN'), limit(50))),
             getDocs(query(collection(db, 'audit_log'), limit(300))),
           ]);
 
-          setSchools(
-            sekolahSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
-              .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah)),
-          );
-          setPengawasList(
-            pengawasSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
-              .sort((a, b) => a.nama.localeCompare(b.nama)),
-          );
           setUsersList(
             sortByCreatedDesc(
               usersSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<UserProfile, 'id'>) })),
-            ),
-          );
-          setAssignments(
-            sortByCreatedDesc(
-              pembagianSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PembagianSekolah, 'id'>) })),
-            ),
-          );
-          setRiwayat(
-            riwayatSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiwayatPembagian, 'id'>) }))
-              .sort(
-                (a, b) =>
-                  (b.tanggalPerubahan?.toMillis?.() || 0) -
-                  (a.tanggalPerubahan?.toMillis?.() || 0),
-              ),
-          );
-          setPengumumanList(
-            sortByCreatedDesc(
-              pengumumanSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Pengumuman, 'id'>) })),
-            ),
-          );
-          setPermohonanList(
-            sortByCreatedDesc(
-              permohonanSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Permohonan, 'id'>) })),
             ),
           );
           const mergedNotifs = new Map<string, Notifikasi>();
@@ -181,61 +242,22 @@ function PortalApp() {
             ),
           );
         } else {
-          // Active Pengawas: full dashboard read-only data (users & audit_log stay Admin-only)
-          const uid = userProfile.uid;
-          const [
-            sekolahSnap,
-            pengawasSnap,
-            pembagianSnap,
-            riwayatSnap,
-            pengumumanSnap,
-            permohonanSnap,
-            notifSnap,
-          ] = await Promise.all([
-            getDocs(query(collection(db, 'sekolah'), limit(500))),
-            getDocs(query(collection(db, 'pengawas'), limit(300))),
-            getDocs(query(collection(db, 'pembagian_sekolah'), limit(500))),
-            getDocs(query(collection(db, 'riwayat_pembagian'), limit(300))),
-            getDocs(query(collection(db, 'pengumuman'), where('status', '==', 'dipublikasikan'), limit(100))),
-            getDocs(query(collection(db, 'permohonan'), where('userId', '==', uid), limit(100))),
-            getDocs(query(collection(db, 'notifikasi'), where('userId', '==', uid), limit(50))),
+          // Active Pengawas: resolve global active period & read global notifications only
+          const [activeState, periodList, notifSnap] = await Promise.all([
+            fetchActivePeriodState(),
+            fetchPeriods(),
+            getDocs(query(collection(db, 'notifikasi'), where('userId', '==', userProfile.uid), limit(50))),
           ]);
+          const matchedPeriod = periodList.find((p) => p.periodId === activeState.activePeriodId);
+          resolvedPeriodId = activeState.activePeriodId;
+          resolvedPeriodName = matchedPeriod?.periodName || activeState.activePeriodName;
 
-          setSchools(
-            sekolahSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
-              .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah)),
-          );
-          setPengawasList(
-            pengawasSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
-              .sort((a, b) => a.nama.localeCompare(b.nama)),
-          );
+          setPeriods(periodList);
+          setActivePeriodId(resolvedPeriodId);
+          setActivePeriode(resolvedPeriodName);
+          activePeriodIdRef.current = resolvedPeriodId;
+          setLegacyStatus(null);
           setUsersList([]);
-          setAssignments(
-            sortByCreatedDesc(
-              pembagianSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PembagianSekolah, 'id'>) })),
-            ),
-          );
-          setRiwayat(
-            riwayatSnap.docs
-              .map((d) => ({ id: d.id, ...(d.data() as Omit<RiwayatPembagian, 'id'>) }))
-              .sort(
-                (a, b) =>
-                  (b.tanggalPerubahan?.toMillis?.() || 0) -
-                  (a.tanggalPerubahan?.toMillis?.() || 0),
-              ),
-          );
-          setPengumumanList(
-            sortByCreatedDesc(
-              pengumumanSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Pengumuman, 'id'>) })),
-            ),
-          );
-          setPermohonanList(
-            sortByCreatedDesc(
-              permohonanSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Permohonan, 'id'>) })),
-            ),
-          );
           setNotifications(
             sortByCreatedDesc(
               notifSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Notifikasi, 'id'>) })),
@@ -243,13 +265,15 @@ function PortalApp() {
           );
           setAuditLogs([]);
         }
+
+        await loadPeriodOperationalData(userProfile, resolvedPeriodId);
       } catch (err) {
         addToast('error', 'Gagal Memuat Data', extractFriendlyError(err));
       } finally {
         setDataLoading(false);
       }
     },
-    [addToast],
+    [activePeriode, addToast, loadPeriodOperationalData],
   );
 
   // Auth readiness listener
@@ -258,6 +282,8 @@ function PortalApp() {
       setFirebaseUser(user);
       if (!user) {
         setProfile(null);
+        setPeriods([]);
+        setLegacyStatus(null);
         setSchools([]);
         setPengawasList([]);
         setUsersList([]);
@@ -295,6 +321,57 @@ function PortalApp() {
     return unsubscribe;
   }, [addToast, loadWorkspaceData]);
 
+  // Real-time global sync when active period changes across users/devices
+  const isAuthenticatedActive = Boolean(firebaseUser && profile && profile.approvalStatus === 'active');
+  const activeUid = profile?.uid || '';
+  const activeRole = profile?.role || '';
+
+  useEffect(() => {
+    if (!isAuthenticatedActive || !activeUid || !activeRole) return;
+    const activePeriodSettingRef = doc(db, 'settings', 'active_period_id');
+
+    const unsubscribe = onSnapshot(
+      activePeriodSettingRef,
+      async (snap) => {
+        if (!snap.exists()) return;
+        const remotePeriodId = String(snap.data().value || '').trim();
+        if (!remotePeriodId || remotePeriodId === activePeriodIdRef.current) return;
+
+        const currentProfile = profileRef.current;
+        if (!currentProfile || currentProfile.approvalStatus !== 'active') return;
+
+        activePeriodIdRef.current = remotePeriodId;
+        setActivePeriodId(remotePeriodId);
+        setDataLoading(true);
+        try {
+          const [freshPeriods, activeState] = await Promise.all([
+            fetchPeriods(),
+            fetchActivePeriodState(),
+          ]);
+          const matched = freshPeriods.find((p) => p.periodId === remotePeriodId);
+          const nextName = matched?.periodName || activeState.activePeriodName;
+          setPeriods(freshPeriods);
+          setActivePeriode(nextName);
+          await loadPeriodOperationalData(currentProfile, remotePeriodId);
+          addToast(
+            'info',
+            'Periode Pengawasan Diperbarui',
+            `Tampilan data kini beralih ke periode ${nextName}.`,
+          );
+        } catch (err) {
+          addToast('error', 'Gagal Menyinkronkan Periode', extractFriendlyError(err));
+        } finally {
+          setDataLoading(false);
+        }
+      },
+      () => {
+        // Ignore transient listener disconnects gracefully
+      },
+    );
+
+    return unsubscribe;
+  }, [activeRole, activeUid, addToast, isAuthenticatedActive, loadPeriodOperationalData]);
+
   const handleRefresh = useCallback(async () => {
     if (!firebaseUser) return;
     const fresh = await fetchUserProfile(firebaseUser.uid);
@@ -305,6 +382,73 @@ function PortalApp() {
       }
     }
   }, [firebaseUser, loadWorkspaceData]);
+
+  const handlePeriodsUpdated = useCallback(
+    async (nextPeriodId?: string, nextPeriodName?: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile || currentProfile.approvalStatus !== 'active') return;
+
+      setDataLoading(true);
+      try {
+        const freshPeriods = await fetchPeriods();
+        setPeriods(freshPeriods);
+
+        if (nextPeriodId && nextPeriodId !== activePeriodIdRef.current) {
+          activePeriodIdRef.current = nextPeriodId;
+          setActivePeriodId(nextPeriodId);
+          const matched = freshPeriods.find((p) => p.periodId === nextPeriodId);
+          setActivePeriode(nextPeriodName || matched?.periodName || activePeriode);
+          await loadPeriodOperationalData(currentProfile, nextPeriodId);
+        } else if (nextPeriodName) {
+          setActivePeriode(nextPeriodName);
+        }
+
+        if (currentProfile.role === 'super_admin') {
+          const auditSnap = await getDocs(query(collection(db, 'audit_log'), limit(300)));
+          setAuditLogs(
+            sortByCreatedDesc(
+              auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) })),
+            ),
+          );
+        }
+      } catch (err) {
+        addToast('error', 'Gagal Memuat Periode', extractFriendlyError(err));
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    [activePeriode, addToast, loadPeriodOperationalData],
+  );
+
+  const handleLegacyMigrated = useCallback(
+    async (targetPeriodId: string) => {
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+      setDataLoading(true);
+      try {
+        const [migStatus, freshPeriods] = await Promise.all([
+          detectLegacyMigrationStatus(),
+          fetchPeriods(),
+        ]);
+        setLegacyStatus(migStatus);
+        setPeriods(freshPeriods);
+        if (targetPeriodId === activePeriodIdRef.current) {
+          await loadPeriodOperationalData(currentProfile, targetPeriodId);
+        }
+        const auditSnap = await getDocs(query(collection(db, 'audit_log'), limit(300)));
+        setAuditLogs(
+          sortByCreatedDesc(
+            auditSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLog, 'id'>) })),
+          ),
+        );
+      } catch (err) {
+        addToast('error', 'Gagal Memperbarui Data Migrasi', extractFriendlyError(err));
+      } finally {
+        setDataLoading(false);
+      }
+    },
+    [addToast, loadPeriodOperationalData],
+  );
 
   const handleLogout = async () => {
     await logOut();
@@ -330,8 +474,6 @@ function PortalApp() {
       addToast('error', 'Gagal Memperbarui Notifikasi', extractFriendlyError(err));
     }
   };
-
-  const isAuthenticatedActive = Boolean(firebaseUser && profile && profile.approvalStatus === 'active');
 
   if (!isAuthenticatedActive) {
     return (
@@ -402,6 +544,7 @@ function PortalApp() {
                 usersList={usersList}
                 pengumumanList={pengumumanList}
                 activePeriode={activePeriode}
+                legacyStatus={legacyStatus}
                 onNavigate={setActiveMenu}
               />
             )}
@@ -409,6 +552,8 @@ function PortalApp() {
               <SekolahPage
                 profile={activeProfile}
                 schools={schools}
+                activePeriodId={activePeriodId}
+                activePeriode={activePeriode}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -419,6 +564,8 @@ function PortalApp() {
                 pengawasList={pengawasList}
                 usersList={usersList}
                 schools={schools}
+                activePeriodId={activePeriodId}
+                activePeriode={activePeriode}
                 onOpenAccessLink={(target) => {
                   setAccessLinkTarget(target || null);
                   setAccessLinkOpen(true);
@@ -434,8 +581,8 @@ function PortalApp() {
                 pengawasList={pengawasList}
                 assignments={assignments}
                 riwayat={riwayat}
+                activePeriodId={activePeriodId}
                 activePeriode={activePeriode}
-                periodeOptions={mergePeriodeOptions(customPeriodes, activePeriode)}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -462,6 +609,7 @@ function PortalApp() {
                 profile={activeProfile}
                 items={pengumumanList}
                 pengawasList={pengawasList}
+                activePeriodId={activePeriodId}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -471,6 +619,7 @@ function PortalApp() {
                 profile={activeProfile}
                 items={permohonanList}
                 schools={schools}
+                activePeriodId={activePeriodId}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -481,11 +630,13 @@ function PortalApp() {
             {activeMenu === 'profil' && (
               <ProfilPage
                 profile={activeProfile}
+                periods={periods}
+                activePeriodId={activePeriodId}
                 activePeriode={activePeriode}
-                customPeriodes={customPeriodes}
+                legacyStatus={legacyStatus}
                 onProfileUpdated={handleRefresh}
-                onPeriodeUpdated={setActivePeriode}
-                onCustomPeriodesUpdated={setCustomPeriodes}
+                onPeriodChanged={handlePeriodsUpdated}
+                onLegacyMigrated={handleLegacyMigrated}
                 onToast={addToast}
               />
             )}

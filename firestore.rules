@@ -48,6 +48,15 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(uid);
     }
 
+    function activePeriodSettingPath() {
+      return /databases/$(database)/documents/settings/active_period_id;
+    }
+
+    function isActivePeriod(periodId) {
+      return exists(activePeriodSettingPath())
+        && get(activePeriodSettingPath()).data.value == periodId;
+    }
+
     function isAdmin() {
       return isBootstrapAdmin() || (
         isVerified() &&
@@ -71,9 +80,34 @@ service cloud.firestore {
       return !('longitude' in data) || data.longitude == null || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180);
     }
 
+    function isOptYear(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is number && data[field] >= 1990 && data[field] <= 2150);
+    }
+
+    function isOptPeriodIdMatch(data, expectedPeriodId) {
+      return !('periodId' in data) || (isValidId(data.periodId) && data.periodId == expectedPeriodId);
+    }
+
+    function isStrictPeriodIdMatch(data, expectedPeriodId) {
+      return ('periodId' in data) && isValidId(data.periodId) && data.periodId == expectedPeriodId;
+    }
+
     // ------------------------------------------------------------------
     // Validation Blueprints (Anti-Update-Gap)
     // ------------------------------------------------------------------
+    function isValidPeriod(data, periodId) {
+      return data.keys().hasAll(['periodId', 'periodName', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['periodId', 'periodName', 'startYear', 'endYear', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.periodId)
+        && data.periodId == periodId
+        && data.periodName is string && data.periodName.size() >= 2 && data.periodName.size() <= 40
+        && isOptYear(data, 'startYear')
+        && isOptYear(data, 'endYear')
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUser(data) {
       return data.keys().hasAll([
           'uid', 'fullName', 'email', 'nip', 'nik', 'pangkat', 'jabatan',
@@ -114,7 +148,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'nip', 'nama', 'pangkat', 'jabatan', 'jenjang',
+          'periodId', 'userId', 'nip', 'nama', 'pangkat', 'jabatan', 'jenjang',
           'email', 'nomorHp', 'kecamatanTugas', 'status', 'keterangan',
           'createdAt', 'updatedAt'
         ])
@@ -142,7 +176,7 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'npsn', 'namaSekolah', 'statusSekolah', 'alamat', 'desa', 'kecamatan',
+          'periodId', 'npsn', 'namaSekolah', 'statusSekolah', 'alamat', 'desa', 'kecamatan',
           'namaKepalaSekolah', 'nomorHp', 'email', 'jumlahSiswa', 'latitude', 'longitude',
           'hasCoordinates', 'assignedPengawasId', 'assignedPengawasUid',
           'assignedPengawasNama', 'assignedPeriode', 'statusBinaan', 'keterangan',
@@ -180,7 +214,7 @@ service cloud.firestore {
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'sekolahId', 'npsn', 'namaSekolah', 'kecamatan', 'statusSekolah',
+          'periodId', 'sekolahId', 'npsn', 'namaSekolah', 'kecamatan', 'statusSekolah',
           'pengawasId', 'pengawasUid', 'pengawasNama', 'periode',
           'tanggalMulai', 'tanggalSelesai', 'status', 'keterangan',
           'createdBy', 'createdAt', 'updatedAt'
@@ -211,7 +245,7 @@ service cloud.firestore {
           'tanggalPerubahan', 'alasanPerubahan', 'userId', 'userNama'
         ])
         && data.keys().hasOnly([
-          'pembagianId', 'sekolahId', 'namaSekolah', 'npsn', 'periode',
+          'periodId', 'pembagianId', 'sekolahId', 'namaSekolah', 'npsn', 'periode',
           'pengawasLamaId', 'pengawasLamaNama', 'pengawasLamaUid',
           'pengawasBaruId', 'pengawasBaruNama', 'pengawasBaruUid',
           'tanggalPerubahan', 'alasanPerubahan', 'userId', 'userNama'
@@ -239,7 +273,7 @@ service cloud.firestore {
           'judul', 'pesan', 'status', 'tanggapanAdmin', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'userNama', 'jenis', 'sekolahId', 'namaSekolah',
+          'periodId', 'userId', 'userNama', 'jenis', 'sekolahId', 'namaSekolah',
           'judul', 'pesan', 'status', 'tanggapanAdmin', 'createdAt', 'updatedAt'
         ])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
@@ -282,7 +316,7 @@ service cloud.firestore {
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'judul', 'isi', 'tanggalPublikasi', 'status', 'pembuatNama',
+          'periodId', 'judul', 'isi', 'tanggalPublikasi', 'status', 'pembuatNama',
           'createdBy', 'tautan', 'createdAt', 'updatedAt'
         ])
         && data.judul is string && data.judul.size() >= 2 && data.judul.size() <= 160
@@ -349,7 +383,211 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Collection Rules
+    // PERIOD-ISOLATED OPERATIONAL DATA (/periods/{periodId}/...)
+    // Enforces strict logical & physical isolation per supervision period
+    // ------------------------------------------------------------------
+    match /periods/{periodId} {
+      allow get: if isVerified() && isValidId(periodId) && (isAdmin() || isActivePengawas());
+      allow list: if isAdmin() || isActivePengawas();
+
+      allow create: if isAdmin()
+        && isValidId(periodId)
+        && isValidPeriod(incoming(), periodId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(periodId)
+        && isValidPeriod(incoming(), periodId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false; // Never delete periods (preserve historical archives)
+
+      // Period-scoped Pengawas
+      match /pengawas/{pengawasId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(pengawasId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+        allow list: if isValidId(periodId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+
+        allow create: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pengawasId)
+          && isValidPengawas(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pengawasId)
+          && isValidPengawas(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && isOptPeriodIdMatch(existing(), periodId)
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isAdmin() && isValidId(periodId) && isValidId(pengawasId);
+      }
+
+      // Period-scoped Sekolah
+      match /sekolah/{sekolahId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(sekolahId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+        allow list: if isValidId(periodId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+
+        allow create: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(sekolahId)
+          && isValidSekolah(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(periodId)
+          && isValidId(sekolahId)
+          && isValidSekolah(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().npsn == existing().npsn
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isActivePengawas()
+              && isActivePeriod(periodId)
+              && existing().assignedPengawasUid == request.auth.uid
+              && incoming().assignedPengawasId == existing().assignedPengawasId
+              && incoming().assignedPengawasUid == existing().assignedPengawasUid
+              && incoming().assignedPengawasNama == existing().assignedPengawasNama
+              && incoming().assignedPeriode == existing().assignedPeriode
+              && incoming().statusBinaan == existing().statusBinaan
+              && incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'namaSekolah', 'statusSekolah', 'alamat', 'desa', 'kecamatan',
+                'namaKepalaSekolah', 'nomorHp', 'email', 'jumlahSiswa',
+                'latitude', 'longitude', 'hasCoordinates', 'keterangan', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(periodId) && isValidId(sekolahId);
+      }
+
+      // Period-scoped Pembagian Sekolah
+      match /pembagian_sekolah/{pembagianId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(pembagianId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+        allow list: if isValidId(periodId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+
+        allow create: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pembagianId)
+          && isValidPembagian(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pembagianId)
+          && isValidPembagian(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isAdmin() && isValidId(periodId) && isValidId(pembagianId);
+      }
+
+      // Period-scoped Riwayat Pembagian (Immutable)
+      match /riwayat_pembagian/{riwayatId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(riwayatId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+        allow list: if isValidId(periodId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId)));
+
+        allow create: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(riwayatId)
+          && isValidRiwayat(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().userId == request.auth.uid
+          && incoming().tanggalPerubahan == request.time;
+
+        allow update, delete: if false;
+      }
+
+      // Period-scoped Permohonan Pengawas
+      match /permohonan/{permohonanId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(permohonanId) && (
+          isAdmin() || (isActivePeriod(periodId) && existing().userId == request.auth.uid)
+        );
+        allow list: if isValidId(periodId) && (
+          isAdmin() || (isVerified() && isActivePeriod(periodId) && resource.data.userId == request.auth.uid)
+        );
+
+        allow create: if isVerified()
+          && isValidId(periodId)
+          && isValidId(permohonanId)
+          && isValidPermohonan(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && (isAdmin() || (isActivePengawas() && isActivePeriod(periodId) && incoming().status == 'menunggu' && incoming().tanggapanAdmin == ''))
+          && (isAdmin() || incoming().userId == request.auth.uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(permohonanId)
+          && isValidPermohonan(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tanggapanAdmin', 'updatedAt']);
+
+        allow delete: if isAdmin() && isValidId(periodId) && isValidId(permohonanId);
+      }
+
+      // Period-scoped Pengumuman
+      match /pengumuman/{pengumumanId} {
+        allow get: if isVerified() && isValidId(periodId) && isValidId(pengumumanId) && (
+          isAdmin() || (isActivePengawas() && isActivePeriod(periodId) && existing().status == 'dipublikasikan')
+        );
+        allow list: if isValidId(periodId) && (
+          isAdmin() || (isActivePengawas() && isActivePeriod(periodId) && resource.data.status == 'dipublikasikan')
+        );
+
+        allow create: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pengumumanId)
+          && isValidPengumuman(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isAdmin()
+          && isValidId(periodId)
+          && isValidId(pengumumanId)
+          && isValidPengumuman(incoming())
+          && isStrictPeriodIdMatch(incoming(), periodId)
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isAdmin() && isValidId(periodId) && isValidId(pengumumanId);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // GLOBAL COLLECTIONS (Not scoped by supervision period)
     // ------------------------------------------------------------------
 
     // 1. Users (PII isolated: owner or admin only)
@@ -418,154 +656,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // 2. Pengawas (Admin full access; active pengawas read-only directory access)
-    match /pengawas/{pengawasId} {
-      allow get: if isVerified() && isValidId(pengawasId) && (isAdmin() || isActivePengawas());
-      allow list: if isAdmin() || isActivePengawas();
-
-      allow create: if isAdmin()
-        && isValidId(pengawasId)
-        && isValidPengawas(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isAdmin()
-        && isValidId(pengawasId)
-        && isValidPengawas(incoming())
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isAdmin() && isValidId(pengawasId);
-    }
-
-    // 3. Sekolah (Admin full access; active pengawas read-only all, edit strictly only their assigned schools)
-    match /sekolah/{sekolahId} {
-      allow get: if isVerified() && isValidId(sekolahId) && (isAdmin() || isActivePengawas());
-      allow list: if isAdmin() || isActivePengawas();
-
-      allow create: if isAdmin()
-        && isValidId(sekolahId)
-        && isValidSekolah(incoming())
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isVerified()
-        && isValidId(sekolahId)
-        && isValidSekolah(incoming())
-        && incoming().npsn == existing().npsn
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin()
-          || (
-            isActivePengawas()
-            && existing().assignedPengawasUid == request.auth.uid
-            && incoming().assignedPengawasId == existing().assignedPengawasId
-            && incoming().assignedPengawasUid == existing().assignedPengawasUid
-            && incoming().assignedPengawasNama == existing().assignedPengawasNama
-            && incoming().assignedPeriode == existing().assignedPeriode
-            && incoming().statusBinaan == existing().statusBinaan
-            && incoming().status == existing().status
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'namaSekolah', 'statusSekolah', 'alamat', 'desa', 'kecamatan',
-              'namaKepalaSekolah', 'nomorHp', 'email', 'jumlahSiswa',
-              'latitude', 'longitude', 'hasCoordinates', 'keterangan', 'updatedAt'
-            ])
-          )
-        );
-
-      allow delete: if isAdmin() && isValidId(sekolahId);
-    }
-
-    // 4. Pembagian Sekolah (Admin full access; active pengawas read-only)
-    match /pembagian_sekolah/{pembagianId} {
-      allow get: if isVerified() && isValidId(pembagianId) && (isAdmin() || isActivePengawas());
-      allow list: if isAdmin() || isActivePengawas();
-
-      allow create: if isAdmin()
-        && isValidId(pembagianId)
-        && isValidPembagian(incoming())
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isAdmin()
-        && isValidId(pembagianId)
-        && isValidPembagian(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isAdmin() && isValidId(pembagianId);
-    }
-
-    // 5. Riwayat Pembagian (Immutable; Admin full read, active pengawas read-only)
-    match /riwayat_pembagian/{riwayatId} {
-      allow get: if isVerified() && isValidId(riwayatId) && (isAdmin() || isActivePengawas());
-      allow list: if isAdmin() || isActivePengawas();
-
-      allow create: if isAdmin()
-        && isValidId(riwayatId)
-        && isValidRiwayat(incoming())
-        && incoming().userId == request.auth.uid
-        && incoming().tanggalPerubahan == request.time;
-
-      allow update, delete: if false;
-    }
-
-    // 6. Permohonan Pengawas
-    match /permohonan/{permohonanId} {
-      allow get: if isVerified() && isValidId(permohonanId) && (
-        isAdmin() || existing().userId == request.auth.uid
-      );
-      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
-
-      allow create: if isVerified()
-        && isValidId(permohonanId)
-        && isValidPermohonan(incoming())
-        && isActivePengawas()
-        && incoming().userId == request.auth.uid
-        && incoming().status == 'menunggu'
-        && incoming().tanggapanAdmin == ''
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isAdmin()
-        && isValidId(permohonanId)
-        && isValidPermohonan(incoming())
-        && incoming().userId == existing().userId
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tanggapanAdmin', 'updatedAt']);
-
-      allow delete: if isAdmin() && isValidId(permohonanId);
-    }
-
-    // 7. Pengumuman
-    match /pengumuman/{pengumumanId} {
-      allow get: if isVerified() && isValidId(pengumumanId) && (
-        isAdmin() || (isActivePengawas() && existing().status == 'dipublikasikan')
-      );
-      allow list: if isAdmin() || (isActivePengawas() && resource.data.status == 'dipublikasikan');
-
-      allow create: if isAdmin()
-        && isValidId(pengumumanId)
-        && isValidPengumuman(incoming())
-        && incoming().createdBy == request.auth.uid
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isAdmin()
-        && isValidId(pengumumanId)
-        && isValidPengumuman(incoming())
-        && incoming().createdBy == existing().createdBy
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
-
-      allow delete: if isAdmin() && isValidId(pengumumanId);
-    }
-
-    // 8. Notifikasi
+    // 2. Notifikasi (Global)
     match /notifikasi/{notifikasiId} {
       allow get: if isVerified() && isValidId(notifikasiId) && (
         isAdmin() || existing().userId == request.auth.uid
@@ -598,7 +689,7 @@ service cloud.firestore {
       );
     }
 
-    // 9. Audit Log (Immutable, Admin-only read)
+    // 3. Audit Log (Immutable, Admin-only read)
     match /audit_log/{logId} {
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
@@ -616,15 +707,16 @@ service cloud.firestore {
             && incoming().tabelData == 'sekolah'
             && incoming().aktivitas == 'Ubah Data Sekolah'
             && isValidId(incoming().targetId)
-            && exists(/databases/$(database)/documents/sekolah/$(incoming().targetId))
-            && get(/databases/$(database)/documents/sekolah/$(incoming().targetId)).data.assignedPengawasUid == request.auth.uid
+            && exists(activePeriodSettingPath())
+            && exists(/databases/$(database)/documents/periods/$(get(activePeriodSettingPath()).data.value)/sekolah/$(incoming().targetId))
+            && get(/databases/$(database)/documents/periods/$(get(activePeriodSettingPath()).data.value)/sekolah/$(incoming().targetId)).data.assignedPengawasUid == request.auth.uid
           )
         );
 
       allow update, delete: if false;
     }
 
-    // 10. Settings
+    // 4. Settings (Global)
     match /settings/{settingId} {
       allow get: if isVerified() && isValidId(settingId) && (isAdmin() || isActivePengawas());
       allow list: if isAdmin();
@@ -644,7 +736,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(settingId);
     }
 
-    // 11. Zero-PII NIP Registry (uniqueness enforcement)
+    // 5. Zero-PII NIP Registry (uniqueness enforcement)
     match /nip_registry/{nip} {
       allow get: if isVerified() && isValidId(nip);
       allow list: if isAdmin();
@@ -657,6 +749,40 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isAdmin() && isValidId(nip);
+    }
+
+    // ------------------------------------------------------------------
+    // LEGACY ROOT COLLECTIONS (Read-only backup for Admin migration)
+    // ------------------------------------------------------------------
+    match /pengawas/{pengawasId} {
+      allow get: if isAdmin() && isValidId(pengawasId);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+    match /sekolah/{sekolahId} {
+      allow get: if isAdmin() && isValidId(sekolahId);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+    match /pembagian_sekolah/{pembagianId} {
+      allow get: if isAdmin() && isValidId(pembagianId);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+    match /riwayat_pembagian/{riwayatId} {
+      allow get: if isAdmin() && isValidId(riwayatId);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+    match /permohonan/{permohonanId} {
+      allow get: if isAdmin() && isValidId(permohonanId);
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+    match /pengumuman/{pengumumanId} {
+      allow get: if isAdmin() && isValidId(pengumumanId);
+      allow list: if isAdmin();
+      allow write: if false;
     }
   }
 }

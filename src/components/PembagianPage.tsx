@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Check,
   AlertTriangle,
@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import {
   KECAMATAN_LUMAJANG,
-  PERIODE_OPTIONS,
   formatTimestamp,
   type PembagianSekolah,
   type Pengawas,
@@ -31,8 +30,8 @@ interface PembagianPageProps {
   pengawasList: Pengawas[];
   assignments: PembagianSekolah[];
   riwayat: RiwayatPembagian[];
+  activePeriodId: string;
   activePeriode: string;
-  periodeOptions?: string[];
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -43,8 +42,8 @@ export function PembagianPage({
   pengawasList,
   assignments,
   riwayat,
+  activePeriodId,
   activePeriode,
-  periodeOptions,
   onRefresh,
   onToast,
 }: PembagianPageProps) {
@@ -58,15 +57,9 @@ export function PembagianPage({
     isAdmin ? 'manual' : 'matriks',
   );
 
-  // Manual assignment state
+  // Manual assignment state (strictly bound to active isolated period)
   const [selectedPengawasId, setSelectedPengawasId] = useState('');
-  const [periode, setPeriode] = useState(activePeriode);
-
-  useEffect(() => {
-    setPeriode(activePeriode);
-  }, [activePeriode]);
-
-  const availablePeriodes = periodeOptions?.length ? periodeOptions : [...PERIODE_OPTIONS];
+  const periode = activePeriode;
   const [tanggalMulai, setTanggalMulai] = useState(new Date().toISOString().slice(0, 10));
   const [tanggalSelesai, setTanggalSelesai] = useState('');
   const [keterangan, setKeterangan] = useState('');
@@ -149,15 +142,19 @@ export function PembagianPage({
     const targets = schools.filter((s) => selectedSchoolIds.includes(s.id));
     setSaving(true);
     try {
-      const count = await assignMultipleSchools(profile, {
-        pengawas,
-        schools: targets,
-        periode,
-        tanggalMulai,
-        tanggalSelesai,
-        keterangan,
-        allActiveAssignments: assignments,
-      });
+      const count = await assignMultipleSchools(
+        profile,
+        {
+          pengawas,
+          schools: targets,
+          periode,
+          tanggalMulai,
+          tanggalSelesai,
+          keterangan,
+          allActiveAssignments: assignments,
+        },
+        activePeriodId,
+      );
       setSelectedSchoolIds([]);
       setKeterangan('');
       await onRefresh();
@@ -183,6 +180,7 @@ export function PembagianPage({
           pendingMatrixAction.sekolah,
           periode,
           'Diarsipkan melalui tabel matriks pembagian wilayah',
+          activePeriodId,
         );
         onToast('info', 'Penugasan Diarsipkan', `${pendingMatrixAction.sekolah.namaSekolah} kini berstatus belum dibina.`);
       } else {
@@ -196,6 +194,7 @@ export function PembagianPage({
             tanggalSelesai: '',
             keterangan: 'Ditetapkan melalui tabel matriks pembagian wilayah',
           },
+          activePeriodId,
         );
         onToast(
           'success',
@@ -274,20 +273,10 @@ export function PembagianPage({
         </div>
 
         <div className="flex items-center gap-2 text-xs text-slate-600">
-          <span>{isAdmin ? 'Periode:' : 'Mode Lihat Saja · Periode:'}</span>
-          {isAdmin ? (
-            <select
-              value={periode}
-              onChange={(e) => setPeriode(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
-            >
-              {availablePeriodes.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-          ) : (
-            <span className="font-mono font-semibold text-slate-900">{activePeriode}</span>
-          )}
+          <span>{isAdmin ? 'Periode Aktif:' : 'Mode Lihat Saja · Periode:'}</span>
+          <span className="px-2.5 py-1 font-mono font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg">
+            {activePeriode}
+          </span>
         </div>
       </div>
 

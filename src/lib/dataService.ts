@@ -18,11 +18,15 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   DEFAULT_PERIODE,
   NPSN_REGEX,
+  PERIODE_OPTIONS,
   SUPER_ADMIN_EMAILS,
+  parsePeriodYears,
   sanitizeId,
+  toPeriodId,
   type AnnouncementStatus,
   type ApprovalStatus,
   type AuditLog,
+  type LegacyMigrationSummary,
   type Notifikasi,
   type NotificationCategory,
   type PembagianSekolah,
@@ -35,8 +39,25 @@ import {
   type RiwayatPembagian,
   type SchoolStatus,
   type Sekolah,
+  type SupervisionPeriod,
   type UserProfile,
 } from '../types';
+
+export type PeriodScopedCollection =
+  | 'sekolah'
+  | 'pengawas'
+  | 'pembagian_sekolah'
+  | 'riwayat_pembagian'
+  | 'pengumuman'
+  | 'permohonan';
+
+export function periodCol(periodId: string, name: PeriodScopedCollection) {
+  return collection(db, 'periods', periodId, name);
+}
+
+export function periodDoc(periodId: string, name: PeriodScopedCollection, docId: string) {
+  return doc(db, 'periods', periodId, name, docId);
+}
 
 export function isBootstrapAdminEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -91,7 +112,604 @@ function buildNotifDoc(
 }
 
 // ------------------------------------------------------------------
-// User Profile & Bootstrap Admin
+// Period Registry & Global Single Source of Truth
+// ------------------------------------------------------------------
+export async function fetchPeriods(): Promise<SupervisionPeriod[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'periods'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<SupervisionPeriod, 'id'>) }))
+      .sort((a, b) => {
+        const yearA = a.startYear ?? 0;
+        const yearB = b.startYear ?? 0;
+        if (yearA !== yearB) return yearB - yearA;
+        return b.periodName.localeCompare(a.periodName);
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'periods');
+  }
+}
+
+export async function fetchActivePeriodState(): Promise<{
+  activePeriodId: string;
+  activePeriodName: string;
+}> {
+  try {
+    const [idSnap, nameSnap] = await Promise.all([
+      getDoc(doc(db, 'settings', 'active_period_id')),
+      getDoc(doc(db, 'settings', 'periode_aktif')),
+    ]);
+    const activePeriodName = nameSnap.exists()
+      ? String(nameSnap.data().value || DEFAULT_PERIODE).trim()
+      : DEFAULT_PERIODE;
+    const activePeriodId = idSnap.exists()
+      ? String(idSnap.data().value || toPeriodId(activePeriodName)).trim()
+      : toPeriodId(activePeriodName);
+    return { activePeriodId, activePeriodName };
+  } catch {
+    return {
+      activePeriodId: toPeriodId(DEFAULT_PERIODE),
+      activePeriodName: DEFAULT_PERIODE,
+    };
+  }
+}
+
+/**
+ * Ensures /periods and settings/active_period_id are initialized once
+ * from existing settings metadata (never copies operational data).
+ */
+export async function bootstrapPeriodsIfNeeded(actor: UserProfile): Promise<{
+  periods: SupervisionPeriod[];
+  activePeriodId: string;
+  activePeriodName: string;
+}> {
+  const [existingPeriods, currentState, customList] = await Promise.all([
+    fetchPeriods(),
+    fetchActivePeriodState(),
+    fetchCustomPeriodes(),
+  ]);
+
+  if (existingPeriods.length > 0) {
+    const matchedActive =
+      existingPeriods.find((p) => p.periodId === currentState.activePeriodId) ||
+      existingPeriods.find((p) => p.status === 'active') ||
+      existingPeriods[0];
+
+    // Keep settings/active_period_id synced if missing or mismatched
+    const idSnap = await getDoc(doc(db, 'settings', 'active_period_id'));
+    if (!idSnap.exists() || String(idSnap.data().value) !== matchedActive.periodId) {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'settings', 'active_period_id'), {
+        key: 'active_period_id',
+        value: matchedActive.periodId,
+        label: 'ID Periode Tahun Pengawasan Aktif',
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'settings', 'periode_aktif'), {
+        key: 'periode_aktif',
+        value: matchedActive.periodName,
+        label: 'Periode Tahun Pengawasan Aktif',
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    }
+
+    return {
+      periods: existingPeriods,
+      activePeriodId: matchedActive.periodId,
+      activePeriodName: matchedActive.periodName,
+    };
+  }
+
+  // First-time metadata registration from saved settings + defaults (zero operational data copied)
+  const namesToSeed: string[] = [];
+  const seenIds = new Set<string>();
+  const addName = (nameRaw: string) => {
+    const clean = nameRaw.trim().slice(0, 40);
+    if (clean.length < 2) return;
+    const id = toPeriodId(clean);
+    if (seenIds.has(id)) return;
+    seenIds.add(id);
+    namesToSeed.push(clean);
+  };
+
+  addName(currentState.activePeriodName);
+  customList.forEach(addName);
+  PERIODE_OPTIONS.forEach(addName);
+
+  const activeName = currentState.activePeriodName || DEFAULT_PERIODE;
+  const activeId = toPeriodId(activeName);
+
+  try {
+    const batch = writeBatch(db);
+    for (const name of namesToSeed) {
+      const id = toPeriodId(name);
+      const years = parsePeriodYears(name);
+      batch.set(doc(db, 'periods', id), {
+        periodId: id,
+        periodName: name,
+        startYear: years.startYear,
+        endYear: years.endYear,
+        status: id === activeId ? 'active' : 'inactive',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.set(doc(db, 'settings', 'active_period_id'), {
+      key: 'active_period_id',
+      value: activeId,
+      label: 'ID Periode Tahun Pengawasan Aktif',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'settings', 'periode_aktif'), {
+      key: 'periode_aktif',
+      value: activeName,
+      label: 'Periode Tahun Pengawasan Aktif',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    const refreshed = await fetchPeriods();
+    return {
+      periods: refreshed,
+      activePeriodId: activeId,
+      activePeriodName: activeName,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'periods');
+  }
+}
+
+export async function createPeriod(
+  actor: UserProfile,
+  periodNameRaw: string,
+  activateImmediately = false,
+): Promise<SupervisionPeriod> {
+  const cleanName = periodNameRaw.replace(/\|/g, ' ').trim().slice(0, 40);
+  if (cleanName.length < 2) {
+    throw new Error('Nama periode minimal 2 karakter, contoh: 2028 atau 2028/2029.');
+  }
+  const periodId = toPeriodId(cleanName);
+  const periodRef = doc(db, 'periods', periodId);
+
+  try {
+    const existing = await getDoc(periodRef);
+    if (existing.exists()) {
+      throw new Error(`Periode "${existing.data().periodName}" sudah tersedia.`);
+    }
+
+    const years = parsePeriodYears(cleanName);
+    const batch = writeBatch(db);
+    batch.set(periodRef, {
+      periodId,
+      periodName: cleanName,
+      startYear: years.startYear,
+      endYear: years.endYear,
+      status: activateImmediately ? 'active' : 'inactive',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (activateImmediately) {
+      const allSnap = await getDocs(query(collection(db, 'periods'), limit(100)));
+      allSnap.docs.forEach((d) => {
+        if (d.id !== periodId && d.data().status === 'active') {
+          batch.update(d.ref, { status: 'inactive', updatedAt: serverTimestamp() });
+        }
+      });
+      batch.set(doc(db, 'settings', 'active_period_id'), {
+        key: 'active_period_id',
+        value: periodId,
+        label: 'ID Periode Tahun Pengawasan Aktif',
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'settings', 'periode_aktif'), {
+        key: 'periode_aktif',
+        value: cleanName,
+        label: 'Periode Tahun Pengawasan Aktif',
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        activateImmediately ? 'Buat & Aktifkan Periode Baru' : 'Buat Periode Pengawasan Baru',
+        'periods',
+        periodId,
+        null,
+        { periodId, periodName: cleanName, status: activateImmediately ? 'active' : 'inactive' },
+      ),
+    );
+    await batch.commit();
+
+    const created = await getDoc(periodRef);
+    return { id: created.id, ...(created.data() as Omit<SupervisionPeriod, 'id'>) };
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('sudah tersedia')) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}`);
+  }
+}
+
+export async function activatePeriod(
+  actor: UserProfile,
+  targetPeriod: SupervisionPeriod,
+): Promise<void> {
+  try {
+    const allSnap = await getDocs(query(collection(db, 'periods'), limit(100)));
+    const batch = writeBatch(db);
+
+    allSnap.docs.forEach((d) => {
+      if (d.id === targetPeriod.periodId) {
+        batch.update(d.ref, { status: 'active', updatedAt: serverTimestamp() });
+      } else if (d.data().status === 'active') {
+        batch.update(d.ref, { status: 'inactive', updatedAt: serverTimestamp() });
+      }
+    });
+
+    batch.set(doc(db, 'settings', 'active_period_id'), {
+      key: 'active_period_id',
+      value: targetPeriod.periodId,
+      label: 'ID Periode Tahun Pengawasan Aktif',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'settings', 'periode_aktif'), {
+      key: 'periode_aktif',
+      value: targetPeriod.periodName,
+      label: 'Periode Tahun Pengawasan Aktif',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        'Ganti Periode Pengawasan Aktif',
+        'periods',
+        targetPeriod.periodId,
+        null,
+        { periodId: targetPeriod.periodId, periodName: targetPeriod.periodName },
+      ),
+    );
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${targetPeriod.periodId}`);
+  }
+}
+
+// ------------------------------------------------------------------
+// Safe Legacy Data Detection & Admin-Verified Migration
+// (Copies legacy root docs into target period; keeps root as backup!)
+// ------------------------------------------------------------------
+export async function detectLegacyMigrationStatus(): Promise<LegacyMigrationSummary> {
+  const emptyCounts = {
+    sekolah: 0,
+    pengawas: 0,
+    pembagian_sekolah: 0,
+    riwayat_pembagian: 0,
+    pengumuman: 0,
+    permohonan: 0,
+  };
+
+  try {
+    const migSnap = await getDoc(doc(db, 'settings', 'legacy_migration'));
+    if (migSnap.exists()) {
+      return {
+        hasLegacyData: false,
+        migrated: true,
+        migratedToPeriodId: String(migSnap.data().value || ''),
+        suggestedPeriodName: '',
+        counts: emptyCounts,
+        total: 0,
+      };
+    }
+
+    const [sekSnap, pengSnap, pembSnap, riwSnap, pengumSnap, permSnap] = await Promise.all([
+      getDocs(query(collection(db, 'sekolah'), limit(500))),
+      getDocs(query(collection(db, 'pengawas'), limit(300))),
+      getDocs(query(collection(db, 'pembagian_sekolah'), limit(500))),
+      getDocs(query(collection(db, 'riwayat_pembagian'), limit(300))),
+      getDocs(query(collection(db, 'pengumuman'), limit(100))),
+      getDocs(query(collection(db, 'permohonan'), limit(200))),
+    ]);
+
+    const counts = {
+      sekolah: sekSnap.size,
+      pengawas: pengSnap.size,
+      pembagian_sekolah: pembSnap.size,
+      riwayat_pembagian: riwSnap.size,
+      pengumuman: pengumSnap.size,
+      permohonan: permSnap.size,
+    };
+    const total =
+      counts.sekolah +
+      counts.pengawas +
+      counts.pembagian_sekolah +
+      counts.riwayat_pembagian +
+      counts.pengumuman +
+      counts.permohonan;
+
+    // Infer suggested period from existing records if present
+    const periodeFreq = new Map<string, number>();
+    const bump = (v: unknown) => {
+      const s = String(v || '').trim();
+      if (s.length >= 2) periodeFreq.set(s, (periodeFreq.get(s) || 0) + 1);
+    };
+    pembSnap.docs.forEach((d) => bump(d.data().periode));
+    sekSnap.docs.forEach((d) => bump(d.data().assignedPeriode));
+
+    let suggested = '';
+    let bestCount = 0;
+    periodeFreq.forEach((c, name) => {
+      if (c > bestCount) {
+        bestCount = c;
+        suggested = name;
+      }
+    });
+
+    return {
+      hasLegacyData: total > 0,
+      migrated: false,
+      migratedToPeriodId: '',
+      suggestedPeriodName: suggested,
+      counts,
+      total,
+    };
+  } catch {
+    return {
+      hasLegacyData: false,
+      migrated: false,
+      migratedToPeriodId: '',
+      suggestedPeriodName: '',
+      counts: emptyCounts,
+      total: 0,
+    };
+  }
+}
+
+export async function migrateLegacyDataToPeriod(
+  actor: UserProfile,
+  targetPeriod: SupervisionPeriod,
+): Promise<{ migratedCount: number }> {
+  const targetPeriodId = targetPeriod.periodId;
+  try {
+    const [sekSnap, pengSnap, pembSnap, riwSnap, pengumSnap, permSnap] = await Promise.all([
+      getDocs(query(collection(db, 'sekolah'), limit(500))),
+      getDocs(query(collection(db, 'pengawas'), limit(300))),
+      getDocs(query(collection(db, 'pembagian_sekolah'), limit(500))),
+      getDocs(query(collection(db, 'riwayat_pembagian'), limit(300))),
+      getDocs(query(collection(db, 'pengumuman'), limit(100))),
+      getDocs(query(collection(db, 'permohonan'), limit(200))),
+    ]);
+
+    const ops: Array<{ col: PeriodScopedCollection; id: string; data: Record<string, unknown> }> = [];
+
+    pengSnap.docs.forEach((d) => {
+      const r = d.data();
+      ops.push({
+        col: 'pengawas',
+        id: d.id,
+        data: {
+          periodId: targetPeriodId,
+          userId: String(r.userId || '').slice(0, 128),
+          nip: String(r.nip || '-').slice(0, 30) || '-',
+          nama: String(r.nama || 'Pengawas').slice(0, 120),
+          pangkat: String(r.pangkat || '').slice(0, 80),
+          jabatan: String(r.jabatan || '').slice(0, 100),
+          jenjang: String(r.jenjang || 'SMP').slice(0, 40),
+          email: String(r.email || '').slice(0, 150),
+          nomorHp: String(r.nomorHp || '').slice(0, 30),
+          kecamatanTugas: String(r.kecamatanTugas || '').slice(0, 80),
+          status: ['active', 'pending', 'rejected', 'inactive'].includes(String(r.status))
+            ? r.status
+            : 'active',
+          keterangan: String(r.keterangan || '').slice(0, 500),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    sekSnap.docs.forEach((d) => {
+      const r = d.data();
+      const hasCoords =
+        typeof r.latitude === 'number' &&
+        typeof r.longitude === 'number' &&
+        Number.isFinite(r.latitude) &&
+        Number.isFinite(r.longitude);
+      ops.push({
+        col: 'sekolah',
+        id: d.id,
+        data: {
+          periodId: targetPeriodId,
+          npsn: String(r.npsn || d.id).slice(0, 10),
+          namaSekolah: String(r.namaSekolah || 'Sekolah').slice(0, 160),
+          statusSekolah: r.statusSekolah === 'Swasta' ? 'Swasta' : 'Negeri',
+          alamat: String(r.alamat || '').slice(0, 300),
+          desa: String(r.desa || '').slice(0, 100),
+          kecamatan: String(r.kecamatan || 'Lumajang').slice(0, 80),
+          namaKepalaSekolah: String(r.namaKepalaSekolah || '').slice(0, 120),
+          nomorHp: String(r.nomorHp || '').slice(0, 30),
+          email: String(r.email || '').slice(0, 150),
+          jumlahSiswa: Math.max(0, Math.round(Number(r.jumlahSiswa) || 0)),
+          latitude: hasCoords ? r.latitude : null,
+          longitude: hasCoords ? r.longitude : null,
+          hasCoordinates: Boolean(hasCoords),
+          assignedPengawasId: String(r.assignedPengawasId || '').slice(0, 128),
+          assignedPengawasUid: String(r.assignedPengawasUid || '').slice(0, 128),
+          assignedPengawasNama: String(r.assignedPengawasNama || '').slice(0, 120),
+          assignedPeriode: String(r.assignedPeriode || targetPeriod.periodName).slice(0, 40),
+          statusBinaan: r.statusBinaan === 'Sudah Dibina' ? 'Sudah Dibina' : 'Belum Dibina',
+          keterangan: String(r.keterangan || '').slice(0, 500),
+          status: r.status === 'nonaktif' ? 'nonaktif' : 'aktif',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    pembSnap.docs.forEach((d) => {
+      const r = d.data();
+      ops.push({
+        col: 'pembagian_sekolah',
+        id: d.id,
+        data: {
+          periodId: targetPeriodId,
+          sekolahId: String(r.sekolahId || '').slice(0, 128),
+          npsn: String(r.npsn || '-').slice(0, 20),
+          namaSekolah: String(r.namaSekolah || '-').slice(0, 160),
+          kecamatan: String(r.kecamatan || '-').slice(0, 80),
+          statusSekolah: r.statusSekolah === 'Swasta' ? 'Swasta' : 'Negeri',
+          pengawasId: String(r.pengawasId || '-').slice(0, 128),
+          pengawasUid: String(r.pengawasUid || '').slice(0, 128),
+          pengawasNama: String(r.pengawasNama || '-').slice(0, 120),
+          periode: String(r.periode || targetPeriod.periodName).slice(0, 40),
+          tanggalMulai: String(r.tanggalMulai || new Date().toISOString().slice(0, 10)).slice(0, 20),
+          tanggalSelesai: String(r.tanggalSelesai || '').slice(0, 20),
+          status: r.status === 'arsip' ? 'arsip' : 'aktif',
+          keterangan: String(r.keterangan || '').slice(0, 500),
+          createdBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    riwSnap.docs.forEach((d) => {
+      const r = d.data();
+      ops.push({
+        col: 'riwayat_pembagian',
+        id: d.id,
+        data: {
+          periodId: targetPeriodId,
+          pembagianId: String(r.pembagianId || d.id).slice(0, 128),
+          sekolahId: String(r.sekolahId || '-').slice(0, 128),
+          namaSekolah: String(r.namaSekolah || '-').slice(0, 160),
+          npsn: String(r.npsn || '').slice(0, 20),
+          periode: String(r.periode || targetPeriod.periodName).slice(0, 40),
+          pengawasLamaId: String(r.pengawasLamaId || '').slice(0, 128),
+          pengawasLamaNama: String(r.pengawasLamaNama || '').slice(0, 120),
+          pengawasLamaUid: String(r.pengawasLamaUid || '').slice(0, 128),
+          pengawasBaruId: String(r.pengawasBaruId || '').slice(0, 128),
+          pengawasBaruNama: String(r.pengawasBaruNama || '').slice(0, 120),
+          pengawasBaruUid: String(r.pengawasBaruUid || '').slice(0, 128),
+          tanggalPerubahan: serverTimestamp(),
+          alasanPerubahan: String(r.alasanPerubahan || '').slice(0, 500),
+          userId: actor.uid,
+          userNama: String(r.userNama || actor.fullName).slice(0, 120),
+        },
+      });
+    });
+
+    pengumSnap.docs.forEach((d) => {
+      const r = d.data();
+      const validTautan = Array.isArray(r.tautan)
+        ? r.tautan
+            .filter(
+              (l: unknown): l is PengumumanLink =>
+                typeof l === 'object' &&
+                l !== null &&
+                typeof (l as PengumumanLink).url === 'string' &&
+                /^https?:\/\//i.test((l as PengumumanLink).url.trim()),
+            )
+            .slice(0, 5)
+            .map((l: PengumumanLink) => ({
+              label: String(l.label || '').trim().slice(0, 120),
+              url: l.url.trim().slice(0, 1000),
+            }))
+        : [];
+
+      const payload: Record<string, unknown> = {
+        periodId: targetPeriodId,
+        judul: String(r.judul || 'Pengumuman').slice(0, 160),
+        isi: String(r.isi || '-').slice(0, 4000),
+        tanggalPublikasi: String(r.tanggalPublikasi || new Date().toISOString().slice(0, 10)).slice(0, 30),
+        status: ['dipublikasikan', 'draft', 'arsip'].includes(String(r.status))
+          ? r.status
+          : 'dipublikasikan',
+        pembuatNama: String(r.pembuatNama || actor.fullName).slice(0, 120),
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (validTautan.length > 0) {
+        payload.tautan = validTautan;
+      }
+      ops.push({ col: 'pengumuman', id: d.id, data: payload });
+    });
+
+    permSnap.docs.forEach((d) => {
+      const r = d.data();
+      ops.push({
+        col: 'permohonan',
+        id: d.id,
+        data: {
+          periodId: targetPeriodId,
+          userId: String(r.userId || actor.uid).slice(0, 128),
+          userNama: String(r.userNama || '-').slice(0, 120),
+          jenis: r.jenis === 'koreksi_profil' ? 'koreksi_profil' : 'perubahan_pembagian',
+          sekolahId: String(r.sekolahId || '').slice(0, 128),
+          namaSekolah: String(r.namaSekolah || '').slice(0, 160),
+          judul: String(r.judul || 'Permohonan').slice(0, 160),
+          pesan: String(r.pesan || '-').slice(0, 1000),
+          status: ['menunggu', 'disetujui', 'ditolak'].includes(String(r.status))
+            ? r.status
+            : 'menunggu',
+          tanggapanAdmin: String(r.tanggapanAdmin || '').slice(0, 500),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+      });
+    });
+
+    // Write in chunks of 300 (Firestore batch limit is 500)
+    const chunkSize = 300;
+    for (let i = 0; i < ops.length; i += chunkSize) {
+      const batch = writeBatch(db);
+      for (const op of ops.slice(i, i + chunkSize)) {
+        batch.set(periodDoc(targetPeriodId, op.col, op.id), op.data);
+      }
+      await batch.commit();
+    }
+
+    // Mark migration completed (original root docs stay untouched as backup!)
+    const finishBatch = writeBatch(db);
+    finishBatch.set(doc(db, 'settings', 'legacy_migration'), {
+      key: 'legacy_migration',
+      value: targetPeriodId,
+      label: `Data lama dimigrasikan ke periode ${targetPeriod.periodName}`,
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    finishBatch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        'Migrasi Data Lama ke Periode',
+        'periods',
+        targetPeriodId,
+        { sumber: 'koleksi_utama_backup', jumlahDokumen: ops.length },
+        { targetPeriodId, targetPeriodName: targetPeriod.periodName, jumlahDimigrasikan: ops.length },
+      ),
+    );
+    await finishBatch.commit();
+
+    return { migratedCount: ops.length };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${targetPeriodId}`);
+  }
+}
+
+// ------------------------------------------------------------------
+// User Profile & Bootstrap Admin (GLOBAL)
 // ------------------------------------------------------------------
 export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
   try {
@@ -186,7 +804,6 @@ export async function registerPengawasAccount(
     throw new Error('NIP harus terdiri dari minimal 6 digit angka yang valid.');
   }
 
-  // Check zero-PII NIP uniqueness registry
   const available = await checkNipAvailable(cleanNip, uid);
   if (!available) {
     throw new Error('NIP tersebut sudah terdaftar pada akun lain. Periksa kembali NIP Anda atau hubungi administrator.');
@@ -242,7 +859,6 @@ export async function registerPengawasAccount(
       });
     }
 
-    // Notify admin channel
     const notifRef = doc(collection(db, 'notifikasi'));
     batch.set(
       notifRef,
@@ -254,7 +870,6 @@ export async function registerPengawasAccount(
       ),
     );
 
-    // Record audit entry
     const auditRef = doc(collection(db, 'audit_log'));
     batch.set(
       auditRef,
@@ -305,11 +920,12 @@ export async function updateOwnProfile(
 }
 
 // ------------------------------------------------------------------
-// Admin Approval Workflow
+// Admin Approval Workflow (Global account + active period record)
 // ------------------------------------------------------------------
 export async function approveUserAccount(
   actor: UserProfile,
   targetUser: UserProfile,
+  periodId: string,
 ): Promise<void> {
   try {
     const batch = writeBatch(db);
@@ -320,11 +936,11 @@ export async function approveUserAccount(
       updatedAt: serverTimestamp(),
     });
 
-    // Check if pengawas record already exists linked to this userId or NIP
-    const pengawasRef = doc(db, 'pengawas', targetUser.uid);
+    const pengawasRef = periodDoc(periodId, 'pengawas', targetUser.uid);
     const existingPengawas = await getDoc(pengawasRef);
     if (existingPengawas.exists()) {
       batch.update(pengawasRef, {
+        periodId,
         userId: targetUser.uid,
         nama: targetUser.fullName.slice(0, 120),
         nip: (targetUser.nip || '-').slice(0, 30),
@@ -339,6 +955,7 @@ export async function approveUserAccount(
       });
     } else {
       batch.set(pengawasRef, {
+        periodId,
         userId: targetUser.uid,
         nip: (targetUser.nip || '-').slice(0, 30),
         nama: targetUser.fullName.slice(0, 120),
@@ -373,7 +990,7 @@ export async function approveUserAccount(
         'users',
         targetUser.uid,
         { approvalStatus: targetUser.approvalStatus },
-        { approvalStatus: 'active', nama: targetUser.fullName, nip: targetUser.nip },
+        { approvalStatus: 'active', nama: targetUser.fullName, nip: targetUser.nip, periodId },
       ),
     );
 
@@ -432,10 +1049,12 @@ export async function setPengawasStatus(
   actor: UserProfile,
   pengawas: Pengawas,
   nextStatus: ApprovalStatus,
+  periodId: string,
 ): Promise<void> {
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'pengawas', pengawas.id), {
+    batch.update(periodDoc(periodId, 'pengawas', pengawas.id), {
+      periodId,
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
@@ -468,19 +1087,73 @@ export async function setPengawasStatus(
         `Ubah Status Pengawas ke ${nextStatus}`,
         'pengawas',
         pengawas.id,
-        { status: pengawas.status, nama: pengawas.nama },
-        { status: nextStatus, nama: pengawas.nama },
+        { status: pengawas.status, nama: pengawas.nama, periodId },
+        { status: nextStatus, nama: pengawas.nama, periodId },
       ),
     );
 
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `pengawas/${pengawas.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/pengawas/${pengawas.id}`);
+  }
+}
+
+/**
+ * Explicit admin action to add already-approved global supervisor accounts
+ * into the active period (never called automatically on period creation).
+ */
+export async function syncActiveUsersToPeriod(
+  actor: UserProfile,
+  periodId: string,
+  usersList: UserProfile[],
+  existingPengawas: Pengawas[],
+): Promise<number> {
+  const existingUserIds = new Set(existingPengawas.map((p) => p.userId).filter(Boolean));
+  const candidates = usersList.filter(
+    (u) => u.role === 'pengawas' && u.approvalStatus === 'active' && !existingUserIds.has(u.uid),
+  );
+  if (candidates.length === 0) return 0;
+
+  try {
+    const batch = writeBatch(db);
+    candidates.forEach((u) => {
+      batch.set(periodDoc(periodId, 'pengawas', u.uid), {
+        periodId,
+        userId: u.uid,
+        nip: (u.nip || '-').slice(0, 30),
+        nama: u.fullName.slice(0, 120),
+        pangkat: u.pangkat.slice(0, 80),
+        jabatan: u.jabatan.slice(0, 100),
+        jenjang: (u.jenjang || 'SMP').slice(0, 40),
+        email: u.email.slice(0, 150),
+        nomorHp: u.nomorHp.slice(0, 30),
+        kecamatanTugas: u.kecamatanTugas.slice(0, 80),
+        status: 'active',
+        keterangan: u.keterangan.slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        'Tambahkan Akun Aktif ke Periode',
+        'pengawas',
+        periodId,
+        null,
+        { periodId, jumlahDitambahkan: candidates.length },
+      ),
+    );
+    await batch.commit();
+    return candidates.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/pengawas`);
   }
 }
 
 // ------------------------------------------------------------------
-// CRUD Sekolah (NPSN as Document ID for structural uniqueness)
+// CRUD Sekolah (Period-Isolated; NPSN as Doc ID within each period)
 // ------------------------------------------------------------------
 export interface SekolahInput {
   npsn: string;
@@ -507,21 +1180,28 @@ function normalizeCoords(lat: number | null, lng: number | null) {
   return { latitude: null, longitude: null, hasCoordinates: false };
 }
 
-export async function createSekolah(actor: UserProfile, input: SekolahInput): Promise<void> {
+export async function createSekolah(
+  actor: UserProfile,
+  input: SekolahInput,
+  periodId: string,
+): Promise<void> {
   const cleanNpsn = input.npsn.trim();
   if (!NPSN_REGEX.test(cleanNpsn)) {
     throw new Error('NPSN harus berupa 8–10 digit angka.');
   }
 
-  const ref = doc(db, 'sekolah', cleanNpsn);
+  const ref = periodDoc(periodId, 'sekolah', cleanNpsn);
   try {
     const existing = await getDoc(ref);
     if (existing.exists()) {
-      throw new Error(`Sekolah dengan NPSN ${cleanNpsn} sudah terdaftar (${existing.data().namaSekolah}).`);
+      throw new Error(
+        `Sekolah dengan NPSN ${cleanNpsn} sudah terdaftar pada periode ini (${existing.data().namaSekolah}).`,
+      );
     }
 
     const coords = normalizeCoords(input.latitude, input.longitude);
     const payload = {
+      periodId,
       npsn: cleanNpsn,
       namaSekolah: input.namaSekolah.trim().slice(0, 160),
       statusSekolah: input.statusSekolah,
@@ -549,6 +1229,7 @@ export async function createSekolah(actor: UserProfile, input: SekolahInput): Pr
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(actor, 'Tambah Data Sekolah', 'sekolah', cleanNpsn, null, {
+        periodId,
         npsn: cleanNpsn,
         namaSekolah: payload.namaSekolah,
         kecamatan: payload.kecamatan,
@@ -557,7 +1238,7 @@ export async function createSekolah(actor: UserProfile, input: SekolahInput): Pr
     await batch.commit();
   } catch (err) {
     if (err instanceof Error && err.message.includes('sudah terdaftar')) throw err;
-    handleFirestoreError(err, OperationType.CREATE, `sekolah/${cleanNpsn}`);
+    handleFirestoreError(err, OperationType.CREATE, `periods/${periodId}/sekolah/${cleanNpsn}`);
   }
 }
 
@@ -565,11 +1246,12 @@ export async function updateSekolah(
   actor: UserProfile,
   existing: Sekolah,
   input: SekolahInput,
+  periodId: string,
 ): Promise<void> {
   const coords = normalizeCoords(input.latitude, input.longitude);
   try {
     const batch = writeBatch(db);
-    const ref = doc(db, 'sekolah', existing.id);
+    const ref = periodDoc(periodId, 'sekolah', existing.id);
     const nextData = {
       namaSekolah: input.namaSekolah.trim().slice(0, 160),
       statusSekolah: input.statusSekolah,
@@ -592,20 +1274,24 @@ export async function updateSekolah(
         'Ubah Data Sekolah',
         'sekolah',
         existing.id,
-        { namaSekolah: existing.namaSekolah, kecamatan: existing.kecamatan, statusSekolah: existing.statusSekolah },
-        { namaSekolah: nextData.namaSekolah, kecamatan: nextData.kecamatan, statusSekolah: nextData.statusSekolah },
+        { periodId, namaSekolah: existing.namaSekolah, kecamatan: existing.kecamatan, statusSekolah: existing.statusSekolah },
+        { periodId, namaSekolah: nextData.namaSekolah, kecamatan: nextData.kecamatan, statusSekolah: nextData.statusSekolah },
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `sekolah/${existing.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/sekolah/${existing.id}`);
   }
 }
 
-export async function deleteSekolah(actor: UserProfile, sekolah: Sekolah): Promise<void> {
+export async function deleteSekolah(
+  actor: UserProfile,
+  sekolah: Sekolah,
+  periodId: string,
+): Promise<void> {
   try {
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'sekolah', sekolah.id));
+    batch.delete(periodDoc(periodId, 'sekolah', sekolah.id));
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(
@@ -613,27 +1299,27 @@ export async function deleteSekolah(actor: UserProfile, sekolah: Sekolah): Promi
         'Hapus Data Sekolah',
         'sekolah',
         sekolah.id,
-        { npsn: sekolah.npsn, namaSekolah: sekolah.namaSekolah, kecamatan: sekolah.kecamatan },
+        { periodId, npsn: sekolah.npsn, namaSekolah: sekolah.namaSekolah, kecamatan: sekolah.kecamatan },
         null,
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `sekolah/${sekolah.id}`);
+    handleFirestoreError(err, OperationType.DELETE, `periods/${periodId}/sekolah/${sekolah.id}`);
   }
 }
 
 export async function importSekolahBatch(
   actor: UserProfile,
   rows: SekolahInput[],
+  periodId: string,
 ): Promise<{ imported: number; skipped: string[] }> {
   const skipped: string[] = [];
   let imported = 0;
 
-  // Firestore batch limit is 500 ops; chunk by 150 rows (safe margin with audit doc)
   const chunkSize = 150;
   const existingIds = new Set<string>();
-  const existingSnap = await getDocs(query(collection(db, 'sekolah'), limit(1000)));
+  const existingSnap = await getDocs(query(periodCol(periodId, 'sekolah'), limit(1000)));
   existingSnap.forEach((d) => existingIds.add(d.id));
 
   for (let i = 0; i < rows.length; i += chunkSize) {
@@ -653,7 +1339,8 @@ export async function importSekolahBatch(
       }
       existingIds.add(cleanNpsn);
       const coords = normalizeCoords(row.latitude, row.longitude);
-      batch.set(doc(db, 'sekolah', cleanNpsn), {
+      batch.set(periodDoc(periodId, 'sekolah', cleanNpsn), {
+        periodId,
         npsn: cleanNpsn,
         namaSekolah: String(row.namaSekolah || '').trim().slice(0, 160),
         statusSekolah: row.statusSekolah === 'Swasta' ? 'Swasta' : 'Negeri',
@@ -682,14 +1369,15 @@ export async function importSekolahBatch(
     if (ops > 0) {
       batch.set(
         doc(collection(db, 'audit_log')),
-        buildAuditDoc(actor, 'Import Excel Data Sekolah', 'sekolah', 'batch', null, {
+        buildAuditDoc(actor, 'Import Excel Data Sekolah', 'sekolah', periodId, null, {
+          periodId,
           jumlahDiimport: ops,
         }),
       );
       try {
         await batch.commit();
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'sekolah');
+        handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/sekolah`);
       }
     }
   }
@@ -698,7 +1386,7 @@ export async function importSekolahBatch(
 }
 
 // ------------------------------------------------------------------
-// CRUD Pengawas
+// CRUD Pengawas (Period-Isolated)
 // ------------------------------------------------------------------
 export interface PengawasInput {
   nip: string;
@@ -713,13 +1401,18 @@ export interface PengawasInput {
   keterangan: string;
 }
 
-export async function createPengawas(actor: UserProfile, input: PengawasInput): Promise<void> {
+export async function createPengawas(
+  actor: UserProfile,
+  input: PengawasInput,
+  periodId: string,
+): Promise<void> {
   const cleanNip = sanitizeId(input.nip);
   if (!cleanNip) throw new Error('NIP wajib diisi.');
   try {
-    const ref = doc(collection(db, 'pengawas'));
+    const ref = doc(periodCol(periodId, 'pengawas'));
     const batch = writeBatch(db);
     const data = {
+      periodId,
       userId: '',
       nip: cleanNip.slice(0, 30),
       nama: input.nama.trim().slice(0, 120),
@@ -738,13 +1431,14 @@ export async function createPengawas(actor: UserProfile, input: PengawasInput): 
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(actor, 'Tambah Data Pengawas', 'pengawas', ref.id, null, {
+        periodId,
         nip: data.nip,
         nama: data.nama,
       }),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'pengawas');
+    handleFirestoreError(err, OperationType.CREATE, `periods/${periodId}/pengawas`);
   }
 }
 
@@ -752,13 +1446,15 @@ export async function updatePengawas(
   actor: UserProfile,
   existing: Pengawas,
   input: PengawasInput,
+  periodId: string,
 ): Promise<void> {
   const cleanNip = sanitizeId(input.nip);
   if (!cleanNip) throw new Error('NIP wajib diisi.');
   try {
     const batch = writeBatch(db);
-    const ref = doc(db, 'pengawas', existing.id);
+    const ref = periodDoc(periodId, 'pengawas', existing.id);
     const nextData = {
+      periodId,
       nip: cleanNip.slice(0, 30),
       nama: input.nama.trim().slice(0, 120),
       pangkat: input.pangkat.trim().slice(0, 80),
@@ -779,20 +1475,24 @@ export async function updatePengawas(
         'Ubah Data Pengawas',
         'pengawas',
         existing.id,
-        { nip: existing.nip, nama: existing.nama, status: existing.status },
-        { nip: nextData.nip, nama: nextData.nama, status: nextData.status },
+        { periodId, nip: existing.nip, nama: existing.nama, status: existing.status },
+        { periodId, nip: nextData.nip, nama: nextData.nama, status: nextData.status },
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `pengawas/${existing.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/pengawas/${existing.id}`);
   }
 }
 
-export async function deletePengawas(actor: UserProfile, pengawas: Pengawas): Promise<void> {
+export async function deletePengawas(
+  actor: UserProfile,
+  pengawas: Pengawas,
+  periodId: string,
+): Promise<void> {
   try {
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'pengawas', pengawas.id));
+    batch.delete(periodDoc(periodId, 'pengawas', pengawas.id));
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(
@@ -800,24 +1500,25 @@ export async function deletePengawas(actor: UserProfile, pengawas: Pengawas): Pr
         'Hapus Data Pengawas',
         'pengawas',
         pengawas.id,
-        { nip: pengawas.nip, nama: pengawas.nama },
+        { periodId, nip: pengawas.nip, nama: pengawas.nama },
         null,
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `pengawas/${pengawas.id}`);
+    handleFirestoreError(err, OperationType.DELETE, `periods/${periodId}/pengawas/${pengawas.id}`);
   }
 }
 
 export async function importPengawasBatch(
   actor: UserProfile,
   rows: PengawasInput[],
+  periodId: string,
 ): Promise<{ imported: number; skipped: string[] }> {
   const skipped: string[] = [];
   let imported = 0;
 
-  const existingSnap = await getDocs(query(collection(db, 'pengawas'), limit(500)));
+  const existingSnap = await getDocs(query(periodCol(periodId, 'pengawas'), limit(500)));
   const existingNips = new Set<string>();
   existingSnap.forEach((d) => {
     const nip = sanitizeId(String(d.data().nip || ''));
@@ -836,8 +1537,9 @@ export async function importPengawasBatch(
       continue;
     }
     existingNips.add(cleanNip);
-    const ref = doc(collection(db, 'pengawas'));
+    const ref = doc(periodCol(periodId, 'pengawas'));
     batch.set(ref, {
+      periodId,
       userId: '',
       nip: cleanNip.slice(0, 30),
       nama: String(row.nama || '').trim().slice(0, 120),
@@ -858,21 +1560,22 @@ export async function importPengawasBatch(
   if (imported > 0) {
     batch.set(
       doc(collection(db, 'audit_log')),
-      buildAuditDoc(actor, 'Import Excel Data Pengawas', 'pengawas', 'batch', null, {
+      buildAuditDoc(actor, 'Import Excel Data Pengawas', 'pengawas', periodId, null, {
+        periodId,
         jumlahDiimport: imported,
       }),
     );
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'pengawas');
+      handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/pengawas`);
     }
   }
   return { imported, skipped };
 }
 
 // ------------------------------------------------------------------
-// Pembagian Sekolah Binaan (Atomic Transaction - Prevents Double Assignment)
+// Pembagian Sekolah Binaan (Period-Isolated Atomic Transaction)
 // ------------------------------------------------------------------
 export interface AssignSchoolOptions {
   pengawas: Pengawas;
@@ -895,18 +1598,17 @@ export async function assignSingleSchoolAtomic(
     keterangan: string;
     alasanPerubahan?: string;
   },
+  periodId: string,
 ): Promise<void> {
-  const schoolRef = doc(db, 'sekolah', sekolah.id);
-  const newPembagianRef = doc(collection(db, 'pembagian_sekolah'));
-  const riwayatRef = doc(collection(db, 'riwayat_pembagian'));
+  const schoolRef = periodDoc(periodId, 'sekolah', sekolah.id);
+  const newPembagianRef = doc(periodCol(periodId, 'pembagian_sekolah'));
+  const riwayatRef = doc(periodCol(periodId, 'riwayat_pembagian'));
   const auditRef = doc(collection(db, 'audit_log'));
 
-  // Query active assignments for this school & period outside transaction
   const activeSnap = await getDocs(
     query(
-      collection(db, 'pembagian_sekolah'),
+      periodCol(periodId, 'pembagian_sekolah'),
       where('sekolahId', '==', sekolah.id),
-      where('periode', '==', options.periode),
       where('status', '==', 'aktif'),
       limit(10),
     ),
@@ -916,14 +1618,13 @@ export async function assignSingleSchoolAtomic(
     await runTransaction(db, async (tx) => {
       const freshSchool = await tx.get(schoolRef);
       if (!freshSchool.exists()) {
-        throw new Error('Data sekolah tidak ditemukan.');
+        throw new Error('Data sekolah tidak ditemukan pada periode ini.');
       }
       const oldData = freshSchool.data() as Omit<Sekolah, 'id'>;
       const oldPengawasId = oldData.assignedPengawasId || '';
       const oldPengawasNama = oldData.assignedPengawasNama || '';
       const oldPengawasUid = oldData.assignedPengawasUid || '';
 
-      // Archive previous active assignments for same school & period (never delete)
       for (const activeDoc of activeSnap.docs) {
         tx.update(activeDoc.ref, {
           status: 'arsip',
@@ -932,8 +1633,8 @@ export async function assignSingleSchoolAtomic(
         });
       }
 
-      // Create new active assignment
       tx.set(newPembagianRef, {
+        periodId,
         sekolahId: sekolah.id,
         npsn: sekolah.npsn,
         namaSekolah: sekolah.namaSekolah,
@@ -952,8 +1653,8 @@ export async function assignSingleSchoolAtomic(
         updatedAt: serverTimestamp(),
       });
 
-      // Update denormalized assignment on school document
       tx.update(schoolRef, {
+        periodId,
         assignedPengawasId: newPengawas.id,
         assignedPengawasUid: newPengawas.userId || '',
         assignedPengawasNama: newPengawas.nama,
@@ -962,8 +1663,8 @@ export async function assignSingleSchoolAtomic(
         updatedAt: serverTimestamp(),
       });
 
-      // Record immutable history entry
       tx.set(riwayatRef, {
+        periodId,
         pembagianId: newPembagianRef.id,
         sekolahId: sekolah.id,
         namaSekolah: sekolah.namaSekolah,
@@ -976,12 +1677,15 @@ export async function assignSingleSchoolAtomic(
         pengawasBaruNama: newPengawas.nama,
         pengawasBaruUid: newPengawas.userId || '',
         tanggalPerubahan: serverTimestamp(),
-        alasanPerubahan: (options.alasanPerubahan || options.keterangan || (oldPengawasId ? 'Pemindahan pengawas binaan' : 'Penetapan awal pengawas binaan')).slice(0, 500),
+        alasanPerubahan: (
+          options.alasanPerubahan ||
+          options.keterangan ||
+          (oldPengawasId ? 'Pemindahan pengawas binaan' : 'Penetapan awal pengawas binaan')
+        ).slice(0, 500),
         userId: actor.uid,
         userNama: actor.fullName.slice(0, 120),
       });
 
-      // Audit log
       tx.set(
         auditRef,
         buildAuditDoc(
@@ -989,13 +1693,12 @@ export async function assignSingleSchoolAtomic(
           oldPengawasId ? 'Pemindahan Sekolah Binaan' : 'Pembagian Sekolah Binaan',
           'pembagian_sekolah',
           newPembagianRef.id,
-          { sekolah: sekolah.namaSekolah, pengawas: oldPengawasNama || 'Belum ada', periode: options.periode },
-          { sekolah: sekolah.namaSekolah, pengawas: newPengawas.nama, periode: options.periode },
+          { periodId, sekolah: sekolah.namaSekolah, pengawas: oldPengawasNama || 'Belum ada', periode: options.periode },
+          { periodId, sekolah: sekolah.namaSekolah, pengawas: newPengawas.nama, periode: options.periode },
         ),
       );
     });
 
-    // Notify new supervisor & old supervisor (outside transaction to keep transaction minimal)
     const notifBatch = writeBatch(db);
     let hasNotif = false;
     if (newPengawas.userId) {
@@ -1024,22 +1727,29 @@ export async function assignSingleSchoolAtomic(
     }
     if (hasNotif) await notifBatch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `pembagian_sekolah/${sekolah.id}`);
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/pembagian_sekolah/${sekolah.id}`);
   }
 }
 
 export async function assignMultipleSchools(
   actor: UserProfile,
   opts: AssignSchoolOptions,
+  periodId: string,
 ): Promise<number> {
   let count = 0;
   for (const sekolah of opts.schools) {
-    await assignSingleSchoolAtomic(actor, sekolah, opts.pengawas, {
-      periode: opts.periode,
-      tanggalMulai: opts.tanggalMulai,
-      tanggalSelesai: opts.tanggalSelesai,
-      keterangan: opts.keterangan,
-    });
+    await assignSingleSchoolAtomic(
+      actor,
+      sekolah,
+      opts.pengawas,
+      {
+        periode: opts.periode,
+        tanggalMulai: opts.tanggalMulai,
+        tanggalSelesai: opts.tanggalSelesai,
+        keterangan: opts.keterangan,
+      },
+      periodId,
+    );
     count++;
   }
   return count;
@@ -1050,10 +1760,11 @@ export async function unassignSchoolAtomic(
   sekolah: Sekolah,
   periode: string,
   alasan: string,
+  periodId: string,
 ): Promise<void> {
   const activeSnap = await getDocs(
     query(
-      collection(db, 'pembagian_sekolah'),
+      periodCol(periodId, 'pembagian_sekolah'),
       where('sekolahId', '==', sekolah.id),
       where('status', '==', 'aktif'),
       limit(10),
@@ -1071,7 +1782,8 @@ export async function unassignSchoolAtomic(
       });
     }
 
-    batch.update(doc(db, 'sekolah', sekolah.id), {
+    batch.update(periodDoc(periodId, 'sekolah', sekolah.id), {
+      periodId,
       assignedPengawasId: '',
       assignedPengawasUid: '',
       assignedPengawasNama: '',
@@ -1080,7 +1792,8 @@ export async function unassignSchoolAtomic(
       updatedAt: serverTimestamp(),
     });
 
-    batch.set(doc(collection(db, 'riwayat_pembagian')), {
+    batch.set(doc(periodCol(periodId, 'riwayat_pembagian')), {
+      periodId,
       pembagianId: activeSnap.docs[0]?.id || sekolah.id,
       sekolahId: sekolah.id,
       namaSekolah: sekolah.namaSekolah,
@@ -1104,7 +1817,7 @@ export async function unassignSchoolAtomic(
         buildNotifDoc(
           sekolah.assignedPengawasUid,
           'Pengarsipan Penugasan Sekolah',
-          `Penugasan ${sekolah.namaSekolah} telah diarsipkan oleh Administrator. Alasan: ${alasan || '-'}`,
+          `Penugasan ${sekolah.namaSekolah} pada periode ${periode} telah diarsipkan oleh Administrator. Alasan: ${alasan || '-'}`,
           'pembagian',
         ),
       );
@@ -1117,19 +1830,19 @@ export async function unassignSchoolAtomic(
         'Pencabutan / Arsip Pembagian Sekolah',
         'pembagian_sekolah',
         sekolah.id,
-        { sekolah: sekolah.namaSekolah, pengawas: sekolah.assignedPengawasNama },
-        { sekolah: sekolah.namaSekolah, pengawas: 'Belum Dibina', alasan },
+        { periodId, sekolah: sekolah.namaSekolah, pengawas: sekolah.assignedPengawasNama },
+        { periodId, sekolah: sekolah.namaSekolah, pengawas: 'Belum Dibina', alasan },
       ),
     );
 
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `pembagian_sekolah/${sekolah.id}`);
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/pembagian_sekolah/${sekolah.id}`);
   }
 }
 
 // ------------------------------------------------------------------
-// Pengumuman
+// Pengumuman (Period-Isolated)
 // ------------------------------------------------------------------
 export const MAX_PENGUMUMAN_LINKS = 5;
 
@@ -1163,16 +1876,18 @@ export async function savePengumuman(
     tautan?: PengumumanLink[];
   },
   activePengawasList: Pengawas[],
+  periodId: string,
 ): Promise<void> {
   const cleanLinks = normalizePengumumanLinks(input.tautan);
   try {
     const batch = writeBatch(db);
     const ref = input.id
-      ? doc(db, 'pengumuman', input.id)
-      : doc(collection(db, 'pengumuman'));
+      ? periodDoc(periodId, 'pengumuman', input.id)
+      : doc(periodCol(periodId, 'pengumuman'));
 
     if (input.id) {
       batch.update(ref, {
+        periodId,
         judul: input.judul.trim().slice(0, 160),
         isi: input.isi.trim().slice(0, 4000),
         tanggalPublikasi: input.tanggalPublikasi,
@@ -1182,6 +1897,7 @@ export async function savePengumuman(
       });
     } else {
       batch.set(ref, {
+        periodId,
         judul: input.judul.trim().slice(0, 160),
         isi: input.isi.trim().slice(0, 4000),
         tanggalPublikasi: input.tanggalPublikasi,
@@ -1194,7 +1910,6 @@ export async function savePengumuman(
       });
     }
 
-    // Notify linked active pengawas on new published announcement
     if (!input.id && input.status === 'dipublikasikan') {
       for (const p of activePengawasList.slice(0, 60)) {
         if (p.userId && p.status === 'active') {
@@ -1219,29 +1934,33 @@ export async function savePengumuman(
         'pengumuman',
         ref.id,
         null,
-        { judul: input.judul.trim(), status: input.status, jumlahTautan: cleanLinks.length },
+        { periodId, judul: input.judul.trim(), status: input.status, jumlahTautan: cleanLinks.length },
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'pengumuman');
+    handleFirestoreError(err, OperationType.WRITE, `periods/${periodId}/pengumuman`);
   }
 }
 
-export async function deletePengumuman(actor: UserProfile, item: Pengumuman): Promise<void> {
+export async function deletePengumuman(
+  actor: UserProfile,
+  item: Pengumuman,
+  periodId: string,
+): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'pengumuman', item.id));
+    await deleteDoc(periodDoc(periodId, 'pengumuman', item.id));
     await addDoc(
       collection(db, 'audit_log'),
-      buildAuditDoc(actor, 'Hapus Pengumuman', 'pengumuman', item.id, { judul: item.judul }, null),
+      buildAuditDoc(actor, 'Hapus Pengumuman', 'pengumuman', item.id, { periodId, judul: item.judul }, null),
     );
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `pengumuman/${item.id}`);
+    handleFirestoreError(err, OperationType.DELETE, `periods/${periodId}/pengumuman/${item.id}`);
   }
 }
 
 // ------------------------------------------------------------------
-// Permohonan Pengawas
+// Permohonan Pengawas (Period-Isolated)
 // ------------------------------------------------------------------
 export async function createPermohonan(
   actor: UserProfile,
@@ -1252,11 +1971,13 @@ export async function createPermohonan(
     judul: string;
     pesan: string;
   },
+  periodId: string,
 ): Promise<void> {
   try {
     const batch = writeBatch(db);
-    const ref = doc(collection(db, 'permohonan'));
+    const ref = doc(periodCol(periodId, 'permohonan'));
     batch.set(ref, {
+      periodId,
       userId: actor.uid,
       userNama: actor.fullName.slice(0, 120),
       jenis: input.jenis,
@@ -1280,7 +2001,7 @@ export async function createPermohonan(
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, 'permohonan');
+    handleFirestoreError(err, OperationType.CREATE, `periods/${periodId}/permohonan`);
   }
 }
 
@@ -1289,10 +2010,11 @@ export async function respondPermohonan(
   item: Permohonan,
   status: RequestStatus,
   tanggapan: string,
+  periodId: string,
 ): Promise<void> {
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'permohonan', item.id), {
+    batch.update(periodDoc(periodId, 'permohonan', item.id), {
       status,
       tanggapanAdmin: tanggapan.trim().slice(0, 500),
       updatedAt: serverTimestamp(),
@@ -1313,18 +2035,18 @@ export async function respondPermohonan(
         `Tanggapi Permohonan (${status})`,
         'permohonan',
         item.id,
-        { status: item.status, judul: item.judul },
-        { status, tanggapanAdmin: tanggapan.trim() },
+        { periodId, status: item.status, judul: item.judul },
+        { periodId, status, tanggapanAdmin: tanggapan.trim() },
       ),
     );
     await batch.commit();
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `permohonan/${item.id}`);
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}/permohonan/${item.id}`);
   }
 }
 
 // ------------------------------------------------------------------
-// Notifikasi & Settings
+// Notifikasi & Settings (GLOBAL)
 // ------------------------------------------------------------------
 export async function markNotificationRead(id: string): Promise<void> {
   try {
@@ -1349,13 +2071,8 @@ export async function markAllNotificationsRead(items: Notifikasi[]): Promise<voi
 }
 
 export async function fetchActivePeriode(): Promise<string> {
-  try {
-    const snap = await getDoc(doc(db, 'settings', 'periode_aktif'));
-    if (!snap.exists()) return DEFAULT_PERIODE;
-    return String(snap.data().value || DEFAULT_PERIODE);
-  } catch {
-    return DEFAULT_PERIODE;
-  }
+  const state = await fetchActivePeriodState();
+  return state.activePeriodName;
 }
 
 export async function saveActivePeriode(actor: UserProfile, periode: string): Promise<void> {
@@ -1363,25 +2080,18 @@ export async function saveActivePeriode(actor: UserProfile, periode: string): Pr
   if (!cleanPeriode) {
     throw new Error('Nama periode tidak boleh kosong.');
   }
+  const periodId = toPeriodId(cleanPeriode);
   try {
-    await setDoc(doc(db, 'settings', 'periode_aktif'), {
-      key: 'periode_aktif',
-      value: cleanPeriode,
-      label: 'Periode Tahun Pengawasan Aktif',
-      updatedBy: actor.uid,
-      updatedAt: serverTimestamp(),
+    const ref = doc(db, 'periods', periodId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await createPeriod(actor, cleanPeriode, true);
+      return;
+    }
+    await activatePeriod(actor, {
+      id: snap.id,
+      ...(snap.data() as Omit<SupervisionPeriod, 'id'>),
     });
-    await addDoc(
-      collection(db, 'audit_log'),
-      buildAuditDoc(
-        actor,
-        'Ubah Periode Pengawasan Aktif',
-        'settings',
-        'periode_aktif',
-        null,
-        { periode: cleanPeriode },
-      ),
-    );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/periode_aktif');
   }
@@ -1415,7 +2125,7 @@ export async function saveCustomPeriodes(
   }
   const encoded = unique.join('|');
   if (encoded.length > 200) {
-    throw new Error('Daftar periode tambahan sudah mencapai batas maksimal. Hapus periode lama yang tidak digunakan.');
+    throw new Error('Daftar periode tambahan sudah mencapai batas maksimal.');
   }
   try {
     await setDoc(doc(db, 'settings', 'periode_list'), {
@@ -1425,17 +2135,6 @@ export async function saveCustomPeriodes(
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
     });
-    await addDoc(
-      collection(db, 'audit_log'),
-      buildAuditDoc(
-        actor,
-        'Perbarui Daftar Periode Pengawasan',
-        'settings',
-        'periode_list',
-        null,
-        { count: unique.length },
-      ),
-    );
     return unique;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/periode_list');
@@ -1482,5 +2181,4 @@ export async function savePortalUrl(actor: UserProfile, urlRaw: string): Promise
   }
 }
 
-// Type exports for convenience
 export type { AuditLog, RiwayatPembagian };

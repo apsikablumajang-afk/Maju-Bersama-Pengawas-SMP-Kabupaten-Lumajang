@@ -16,6 +16,7 @@ import {
   X,
   Users,
   Link2,
+  UserPlus,
 } from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
@@ -36,6 +37,7 @@ import {
   importPengawasBatch,
   rejectUserAccount,
   setPengawasStatus,
+  syncActiveUsersToPeriod,
   updatePengawas,
   type PengawasInput,
 } from '../lib/dataService';
@@ -53,6 +55,8 @@ interface PengawasPageProps {
   pengawasList: Pengawas[];
   usersList: UserProfile[];
   schools: Sekolah[];
+  activePeriodId: string;
+  activePeriode: string;
   onOpenAccessLink?: (target?: Pengawas) => void;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
@@ -76,6 +80,8 @@ export function PengawasPage({
   pengawasList,
   usersList,
   schools,
+  activePeriodId,
+  activePeriode,
   onOpenAccessLink,
   onRefresh,
   onToast,
@@ -99,6 +105,7 @@ export function PengawasPage({
 
   const [importPreview, setImportPreview] = useState<PengawasInput[] | null>(null);
   const [importing, setImporting] = useState(false);
+  const [syncingUsers, setSyncingUsers] = useState(false);
 
   const countByPengawas = useMemo(() => {
     const map = new Map<string, number>();
@@ -114,6 +121,13 @@ export function PengawasPage({
     () => usersList.filter((u) => u.role === 'pengawas' && u.approvalStatus === 'pending'),
     [usersList],
   );
+
+  const missingActiveUsersCount = useMemo(() => {
+    const existingUids = new Set(pengawasList.map((p) => p.userId).filter(Boolean));
+    return usersList.filter(
+      (u) => u.role === 'pengawas' && u.approvalStatus === 'active' && !existingUids.has(u.uid),
+    ).length;
+  }, [usersList, pengawasList]);
 
   const filteredPengawas = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -154,10 +168,10 @@ export function PengawasPage({
     setSaving(true);
     try {
       if (editing) {
-        await updatePengawas(profile, editing, form);
+        await updatePengawas(profile, editing, form, activePeriodId);
         onToast('success', 'Data Pengawas Diperbarui', form.nama);
       } else {
-        await createPengawas(profile, form);
+        await createPengawas(profile, form, activePeriodId);
         onToast('success', 'Pengawas Ditambahkan', form.nama);
       }
       setFormOpen(false);
@@ -172,7 +186,7 @@ export function PengawasPage({
   const handleApprove = async (u: UserProfile) => {
     setBusyId(u.uid);
     try {
-      await approveUserAccount(profile, u);
+      await approveUserAccount(profile, u, activePeriodId);
       await onRefresh();
       onToast('success', 'Akun Disetujui', `${u.fullName} kini aktif sebagai Pengawas Sekolah.`);
     } catch (err) {
@@ -206,7 +220,7 @@ export function PengawasPage({
     const nextStatus: ApprovalStatus = p.status === 'active' ? 'inactive' : 'active';
     setBusyId(p.id);
     try {
-      await setPengawasStatus(profile, p, nextStatus);
+      await setPengawasStatus(profile, p, nextStatus, activePeriodId);
       await onRefresh();
       onToast(
         'success',
@@ -224,7 +238,7 @@ export function PengawasPage({
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
     try {
-      await deletePengawas(profile, deleteTarget);
+      await deletePengawas(profile, deleteTarget, activePeriodId);
       setDeleteTarget(null);
       await onRefresh();
       onToast('success', 'Data Pengawas Dihapus', deleteTarget.nama);
@@ -255,7 +269,7 @@ export function PengawasPage({
     if (!importPreview) return;
     setImporting(true);
     try {
-      const result = await importPengawasBatch(profile, importPreview);
+      const result = await importPengawasBatch(profile, importPreview, activePeriodId);
       setImportPreview(null);
       await onRefresh();
       onToast(
@@ -267,6 +281,27 @@ export function PengawasPage({
       onToast('error', 'Import Gagal', extractFriendlyError(err));
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleSyncActiveUsers = async () => {
+    setSyncingUsers(true);
+    try {
+      const added = await syncActiveUsersToPeriod(profile, activePeriodId, usersList, pengawasList);
+      await onRefresh();
+      if (added > 0) {
+        onToast(
+          'success',
+          'Akun Aktif Ditambahkan',
+          `${added} akun pengawas aktif ditambahkan ke periode ${activePeriode}.`,
+        );
+      } else {
+        onToast('info', 'Sudah Sinkron', `Seluruh akun aktif sudah tercatat di periode ${activePeriode}.`);
+      }
+    } catch (err) {
+      onToast('error', 'Gagal Menarik Akun', extractFriendlyError(err));
+    } finally {
+      setSyncingUsers(false);
     }
   };
 
@@ -309,7 +344,7 @@ export function PengawasPage({
           <div>
             <h2 className="text-lg font-bold text-slate-900">Direktori Pengawas Sekolah</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Mode Lihat Saja · {pengawasList.length} pengawas terdaftar di Kabupaten Lumajang
+              Periode {activePeriode} · Mode Lihat Saja · {pengawasList.length} pengawas terdaftar di Kabupaten Lumajang
             </p>
           </div>
         )}
@@ -334,6 +369,18 @@ export function PengawasPage({
             </button>
             {isAdmin && (
               <>
+                {missingActiveUsersCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncingUsers}
+                    onClick={handleSyncActiveUsers}
+                    title={`Tambahkan ${missingActiveUsersCount} akun pengawas aktif ke periode ${activePeriode}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    {syncingUsers ? 'Menambahkan...' : `Tarik Akun Aktif (${missingActiveUsersCount})`}
+                  </button>
+                )}
                 {onOpenAccessLink && (
                   <button
                     type="button"

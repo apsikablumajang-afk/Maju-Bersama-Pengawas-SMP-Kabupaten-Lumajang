@@ -29,6 +29,7 @@ interface PengumumanPageProps {
   profile: UserProfile;
   items: Pengumuman[];
   pengawasList: Pengawas[];
+  activePeriodId: string;
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -85,6 +86,7 @@ export function PengumumanPage({
   profile,
   items,
   pengawasList,
+  activePeriodId,
   onRefresh,
   onToast,
 }: PengumumanPageProps) {
@@ -190,6 +192,7 @@ export function PengumumanPage({
         profile,
         { id: editing?.id, judul, isi, tanggalPublikasi, status, tautan: cleanedLinks },
         pengawasList,
+        activePeriodId,
       );
       setFormOpen(false);
       await onRefresh();
@@ -205,7 +208,7 @@ export function PengumumanPage({
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      await deletePengumuman(profile, deleteTarget);
+      await deletePengumuman(profile, deleteTarget, activePeriodId);
       setDeleteTarget(null);
       await onRefresh();
       onToast('success', 'Pengumuman Dihapus', deleteTarget.judul);

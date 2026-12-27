@@ -52,8 +52,38 @@ export interface UserProfile {
   updatedAt?: Timestamp | null;
 }
 
+export type PeriodStatus = 'active' | 'inactive';
+
+export interface SupervisionPeriod {
+  id: string;
+  periodId: string;
+  periodName: string;
+  startYear: number | null;
+  endYear: number | null;
+  status: PeriodStatus;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface LegacyMigrationSummary {
+  hasLegacyData: boolean;
+  migrated: boolean;
+  migratedToPeriodId: string;
+  suggestedPeriodName: string;
+  counts: {
+    sekolah: number;
+    pengawas: number;
+    pembagian_sekolah: number;
+    riwayat_pembagian: number;
+    pengumuman: number;
+    permohonan: number;
+  };
+  total: number;
+}
+
 export interface Pengawas {
   id: string;
+  periodId?: string;
   userId: string;
   nip: string;
   nama: string;
@@ -71,6 +101,7 @@ export interface Pengawas {
 
 export interface Sekolah {
   id: string;
+  periodId?: string;
   npsn: string;
   namaSekolah: string;
   statusSekolah: SchoolStatus;
@@ -97,6 +128,7 @@ export interface Sekolah {
 
 export interface PembagianSekolah {
   id: string;
+  periodId?: string;
   sekolahId: string;
   npsn: string;
   namaSekolah: string;
@@ -117,6 +149,7 @@ export interface PembagianSekolah {
 
 export interface RiwayatPembagian {
   id: string;
+  periodId?: string;
   pembagianId: string;
   sekolahId: string;
   namaSekolah: string;
@@ -136,6 +169,7 @@ export interface RiwayatPembagian {
 
 export interface Permohonan {
   id: string;
+  periodId?: string;
   userId: string;
   userNama: string;
   jenis: RequestType;
@@ -156,6 +190,7 @@ export interface PengumumanLink {
 
 export interface Pengumuman {
   id: string;
+  periodId?: string;
   judul: string;
   isi: string;
   tanggalPublikasi: string;
@@ -291,6 +326,32 @@ export const LUMAJANG_CENTER: [number, number] = [-8.1335, 113.2248];
 
 export function sanitizeId(input: string): string {
   return input.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function toPeriodId(periodName: string): string {
+  const clean = periodName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  return clean || '2026';
+}
+
+export function parsePeriodYears(periodName: string): {
+  startYear: number | null;
+  endYear: number | null;
+} {
+  const matches = periodName.match(/\b(20\d{2})\b/g);
+  if (!matches || matches.length === 0) {
+    return { startYear: null, endYear: null };
+  }
+  const startYear = Number(matches[0]);
+  const endYear = matches.length >= 2 ? Number(matches[1]) : startYear;
+  return {
+    startYear: Number.isFinite(startYear) ? startYear : null,
+    endYear: Number.isFinite(endYear) ? endYear : null,
+  };
 }
 
 export function formatTimestamp(ts?: Timestamp | null, withTime = false): string {

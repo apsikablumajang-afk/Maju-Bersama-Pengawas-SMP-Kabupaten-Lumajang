@@ -255,9 +255,14 @@ export function DashboardLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">
-              Periode Aktif <span className="font-mono font-medium text-slate-800 ml-1 tabular-nums">{activePeriode}</span>
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <span
+              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs text-slate-600 bg-slate-100 rounded-md whitespace-nowrap"
+              title={`Periode Tahun Pengawasan Aktif: ${activePeriode}`}
+            >
+              <span className="hidden xl:inline text-slate-500">Periode Aktif:</span>
+              <span className="xl:hidden text-slate-500">Periode:</span>
+              <span className="font-mono font-semibold text-slate-900 tabular-nums">{activePeriode}</span>
             </span>
 
             {isAdmin && onOpenAccessLink && (

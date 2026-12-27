@@ -1,8 +1,23 @@
 {
   "entities": {
+    "SupervisionPeriod": {
+      "title": "SupervisionPeriod",
+      "description": "Periode tahun pengawasan sebagai ruang lingkup penyimpanan data terpisah.",
+      "type": "object",
+      "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "startYear": { "type": "number" },
+        "endYear": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["periodId", "periodName", "status", "createdAt", "updatedAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Akun pengguna portal (Super Admin atau Pengawas Sekolah).",
+      "description": "Akun pengguna portal global (Super Admin atau Pengawas Sekolah).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -28,9 +43,10 @@
     },
     "Pengawas": {
       "title": "Pengawas",
-      "description": "Master data Pengawas Sekolah jenjang SMP Kabupaten Lumajang.",
+      "description": "Master data Pengawas Sekolah jenjang SMP pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "maxLength": 128 },
         "nip": { "type": "string", "minLength": 1, "maxLength": 30 },
         "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
@@ -49,9 +65,10 @@
     },
     "Sekolah": {
       "title": "Sekolah",
-      "description": "Master data satuan pendidikan jenjang SMP Kabupaten Lumajang.",
+      "description": "Master data satuan pendidikan jenjang SMP pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "npsn": { "type": "string", "minLength": 8, "maxLength": 10, "pattern": "^[0-9]{8,10}$" },
         "namaSekolah": { "type": "string", "minLength": 2, "maxLength": 160 },
         "statusSekolah": { "type": "string", "enum": ["Negeri", "Swasta"] },
@@ -82,6 +99,7 @@
       "description": "Data penugasan pengawas terhadap sekolah binaan pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "sekolahId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "npsn": { "type": "string", "minLength": 1, "maxLength": 20 },
         "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -103,9 +121,10 @@
     },
     "RiwayatPembagian": {
       "title": "RiwayatPembagian",
-      "description": "Riwayat perubahan penugasan pembagian sekolah binaan.",
+      "description": "Riwayat perubahan penugasan pembagian sekolah binaan pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "pembagianId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "sekolahId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 160 },
@@ -126,9 +145,10 @@
     },
     "Permohonan": {
       "title": "Permohonan",
-      "description": "Permohonan koreksi profil atau perubahan pembagian sekolah binaan dari pengawas.",
+      "description": "Permohonan koreksi profil atau perubahan pembagian sekolah binaan pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "userNama": { "type": "string", "minLength": 1, "maxLength": 120 },
         "jenis": { "type": "string", "enum": ["koreksi_profil", "perubahan_pembagian"] },
@@ -145,9 +165,10 @@
     },
     "Pengumuman": {
       "title": "Pengumuman",
-      "description": "Pengumuman resmi dari administrator portal.",
+      "description": "Pengumuman resmi dari administrator portal pada periode tertentu.",
       "type": "object",
       "properties": {
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "judul": { "type": "string", "minLength": 2, "maxLength": 160 },
         "isi": { "type": "string", "minLength": 2, "maxLength": 4000 },
         "tanggalPublikasi": { "type": "string", "minLength": 1, "maxLength": 30 },
@@ -187,7 +208,7 @@
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Rekam jejak aktivitas pengguna yang tidak dapat diubah.",
+      "description": "Rekam jejak aktivitas pengguna global yang tidak dapat diubah.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -204,7 +225,7 @@
     },
     "Setting": {
       "title": "Setting",
-      "description": "Pengaturan portal seperti periode tahun pengawasan aktif.",
+      "description": "Pengaturan global portal seperti periode aktif, URL portal, dan status migrasi.",
       "type": "object",
       "properties": {
         "key": { "type": "string", "minLength": 1, "maxLength": 60 },
@@ -227,41 +248,45 @@
     }
   },
   "firestore": {
+    "/periods/{periodId}": {
+      "schema": { "$ref": "#/entities/SupervisionPeriod" },
+      "description": "Daftar periode tahun pengawasan dan status aktif/tidak aktif."
+    },
+    "/periods/{periodId}/pengawas/{pengawasId}": {
+      "schema": { "$ref": "#/entities/Pengawas" },
+      "description": "Data pengawas sekolah terisolasi per periode."
+    },
+    "/periods/{periodId}/sekolah/{sekolahId}": {
+      "schema": { "$ref": "#/entities/Sekolah" },
+      "description": "Data satuan pendidikan SMP terisolasi per periode."
+    },
+    "/periods/{periodId}/pembagian_sekolah/{pembagianId}": {
+      "schema": { "$ref": "#/entities/PembagianSekolah" },
+      "description": "Catatan penugasan pembagian sekolah binaan terisolasi per periode."
+    },
+    "/periods/{periodId}/riwayat_pembagian/{riwayatId}": {
+      "schema": { "$ref": "#/entities/RiwayatPembagian" },
+      "description": "Riwayat perubahan penugasan pembagian sekolah binaan terisolasi per periode."
+    },
+    "/periods/{periodId}/permohonan/{permohonanId}": {
+      "schema": { "$ref": "#/entities/Permohonan" },
+      "description": "Permohonan perubahan dari pengawas terisolasi per periode."
+    },
+    "/periods/{periodId}/pengumuman/{pengumumanId}": {
+      "schema": { "$ref": "#/entities/Pengumuman" },
+      "description": "Pengumuman resmi dan lampiran tautan terisolasi per periode."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Profil akun dan status persetujuan pengguna."
-    },
-    "/pengawas/{pengawasId}": {
-      "schema": { "$ref": "#/entities/Pengawas" },
-      "description": "Master data Pengawas Sekolah."
-    },
-    "/sekolah/{sekolahId}": {
-      "schema": { "$ref": "#/entities/Sekolah" },
-      "description": "Master data satuan pendidikan SMP Kabupaten Lumajang."
-    },
-    "/pembagian_sekolah/{pembagianId}": {
-      "schema": { "$ref": "#/entities/PembagianSekolah" },
-      "description": "Catatan penugasan aktif dan arsip pembagian sekolah binaan."
-    },
-    "/riwayat_pembagian/{riwayatId}": {
-      "schema": { "$ref": "#/entities/RiwayatPembagian" },
-      "description": "Riwayat perubahan penugasan pembagian sekolah binaan."
-    },
-    "/permohonan/{permohonanId}": {
-      "schema": { "$ref": "#/entities/Permohonan" },
-      "description": "Permohonan perubahan profil atau pembagian wilayah dari pengawas."
-    },
-    "/pengumuman/{pengumumanId}": {
-      "schema": { "$ref": "#/entities/Pengumuman" },
-      "description": "Pengumuman resmi administrator."
+      "description": "Profil akun global dan status persetujuan pengguna."
     },
     "/notifikasi/{notifikasiId}": {
       "schema": { "$ref": "#/entities/Notifikasi" },
-      "description": "Notifikasi dalam aplikasi untuk admin dan pengawas."
+      "description": "Notifikasi dalam aplikasi global."
     },
     "/audit_log/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Log audit aktivitas pengguna (khusus admin, immutable)."
+      "description": "Log audit aktivitas pengguna global (khusus admin, immutable)."
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/Setting" },
