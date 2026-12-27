@@ -385,6 +385,102 @@ export async function activatePeriod(
   }
 }
 
+export async function updatePeriod(
+  actor: UserProfile,
+  targetPeriod: SupervisionPeriod,
+  input: {
+    periodName: string;
+    startYear: number | null;
+    endYear: number | null;
+  },
+): Promise<SupervisionPeriod> {
+  const periodId = targetPeriod.periodId;
+  const cleanName = input.periodName.replace(/\|/g, ' ').trim().slice(0, 40);
+  if (cleanName.length < 2) {
+    throw new Error('Nama periode minimal 2 karakter, contoh: 2026 atau 2026/2027.');
+  }
+
+  const parsedStart = input.startYear;
+  const parsedEnd = input.endYear;
+  if (parsedStart !== null && (!Number.isInteger(parsedStart) || parsedStart < 1990 || parsedStart > 2150)) {
+    throw new Error('Tahun mulai harus berupa angka bulat antara 1990 hingga 2150.');
+  }
+  if (parsedEnd !== null && (!Number.isInteger(parsedEnd) || parsedEnd < 1990 || parsedEnd > 2150)) {
+    throw new Error('Tahun akhir harus berupa angka bulat antara 1990 hingga 2150.');
+  }
+  if (parsedStart !== null && parsedEnd !== null && parsedEnd < parsedStart) {
+    throw new Error('Tahun akhir tidak boleh lebih kecil dari tahun mulai.');
+  }
+
+  try {
+    const [allPeriodsSnap, activeState] = await Promise.all([
+      getDocs(query(collection(db, 'periods'), limit(100))),
+      fetchActivePeriodState(),
+    ]);
+
+    const duplicate = allPeriodsSnap.docs.find(
+      (d) =>
+        d.id !== periodId &&
+        String(d.data().periodName || '').trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (duplicate) {
+      throw new Error(`Nama periode "${cleanName}" sudah digunakan oleh periode lain.`);
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'periods', periodId), {
+      periodName: cleanName,
+      startYear: parsedStart,
+      endYear: parsedEnd,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (activeState.activePeriodId === periodId || targetPeriod.status === 'active') {
+      batch.set(doc(db, 'settings', 'periode_aktif'), {
+        key: 'periode_aktif',
+        value: cleanName,
+        label: 'Periode Tahun Pengawasan Aktif',
+        updatedBy: actor.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        actor,
+        'Ubah Periode Tahun Pengawasan',
+        'periods',
+        periodId,
+        {
+          periodName: targetPeriod.periodName,
+          startYear: targetPeriod.startYear ?? null,
+          endYear: targetPeriod.endYear ?? null,
+        },
+        {
+          periodName: cleanName,
+          startYear: parsedStart,
+          endYear: parsedEnd,
+        },
+      ),
+    );
+    await batch.commit();
+
+    const updatedSnap = await getDoc(doc(db, 'periods', periodId));
+    return { id: updatedSnap.id, ...(updatedSnap.data() as Omit<SupervisionPeriod, 'id'>) };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Nama periode') ||
+        err.message.includes('Tahun mulai') ||
+        err.message.includes('Tahun akhir'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `periods/${periodId}`);
+  }
+}
+
 export interface PeriodDataSummary {
   sekolah: number;
   pengawas: number;

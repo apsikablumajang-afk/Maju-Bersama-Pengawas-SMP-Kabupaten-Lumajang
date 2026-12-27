@@ -8,12 +8,15 @@ import {
   DatabaseBackup,
   ArrowRightLeft,
   Trash2,
+  Pencil,
+  X,
 } from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
   KECAMATAN_LUMAJANG,
   PANGKAT_GOLONGAN_OPTIONS,
   STATUS_LABELS,
+  parsePeriodYears,
   toPeriodId,
   type LegacyMigrationSummary,
   type SupervisionPeriod,
@@ -26,6 +29,7 @@ import {
   getPeriodDataSummary,
   migrateLegacyDataToPeriod,
   updateOwnProfile,
+  updatePeriod,
   type PeriodDataSummary,
 } from '../lib/dataService';
 import { extractFriendlyError } from '../lib/firebase';
@@ -73,6 +77,11 @@ export function ProfilPage({
   const [deleteTarget, setDeleteTarget] = useState<SupervisionPeriod | null>(null);
   const [deleteSummary, setDeleteSummary] = useState<PeriodDataSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [editTarget, setEditTarget] = useState<SupervisionPeriod | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editStartYear, setEditStartYear] = useState('');
+  const [editEndYear, setEditEndYear] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const suggestedTargetId = useMemo(() => {
     if (!periods.length) return activePeriodId;
@@ -242,6 +251,60 @@ export function ProfilPage({
       onToast('error', 'Gagal Menghapus Periode', extractFriendlyError(err));
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const openEditPeriod = (target: SupervisionPeriod) => {
+    setEditTarget(target);
+    setEditName(target.periodName);
+    setEditStartYear(target.startYear ? String(target.startYear) : '');
+    setEditEndYear(target.endYear ? String(target.endYear) : '');
+  };
+
+  const handleEditNameChange = (val: string) => {
+    setEditName(val);
+    const parsed = parsePeriodYears(val);
+    if (parsed.startYear !== null) {
+      setEditStartYear(String(parsed.startYear));
+      setEditEndYear(parsed.endYear !== null ? String(parsed.endYear) : String(parsed.startYear));
+    }
+  };
+
+  const handleSaveEditPeriod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+
+    const cleanName = editName.replace(/\|/g, ' ').trim();
+    if (cleanName.length < 2) {
+      onToast('warning', 'Nama Periode Terlalu Pendek', 'Tuliskan nama periode minimal 2 karakter.');
+      return;
+    }
+
+    const startYear = editStartYear.trim() === '' ? null : Number(editStartYear.trim());
+    const endYear = editEndYear.trim() === '' ? null : Number(editEndYear.trim());
+
+    setSavingEdit(true);
+    try {
+      const updated = await updatePeriod(profile, editTarget, {
+        periodName: cleanName,
+        startYear,
+        endYear,
+      });
+      const isActiveEdited = editTarget.periodId === activePeriodId;
+      setEditTarget(null);
+      await onPeriodChanged(
+        isActiveEdited ? updated.periodId : undefined,
+        isActiveEdited ? updated.periodName : undefined,
+      );
+      onToast(
+        'success',
+        'Periode Diperbarui',
+        `Informasi periode diubah menjadi "${updated.periodName}". Seluruh data di dalamnya tetap aman.`,
+      );
+    } catch (err) {
+      onToast('error', 'Gagal Memperbarui Periode', extractFriendlyError(err));
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -445,12 +508,24 @@ export function ProfilPage({
                           </td>
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
                             {isCurrent ? (
-                              <span className="text-[11px] font-medium text-blue-800">Digunakan</span>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                <span className="text-[11px] font-medium text-blue-800 mr-1">Digunakan</span>
+                                <button
+                                  type="button"
+                                  disabled={savingPeriode || deleting || savingEdit}
+                                  onClick={() => openEditPeriod(p)}
+                                  title={`Edit periode ${p.periodName}`}
+                                  aria-label={`Edit periode ${p.periodName}`}
+                                  className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-md disabled:opacity-40 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             ) : (
                               <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  disabled={activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting}
+                                  disabled={activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting || savingEdit}
                                   onClick={() => handleActivatePeriod(p)}
                                   className="px-3 py-1 text-[11px] font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-md disabled:opacity-50"
                                 >
@@ -458,7 +533,17 @@ export function ProfilPage({
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={periods.length <= 1 || activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting}
+                                  disabled={activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting || savingEdit}
+                                  onClick={() => openEditPeriod(p)}
+                                  title={`Edit periode ${p.periodName}`}
+                                  aria-label={`Edit periode ${p.periodName}`}
+                                  className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-md disabled:opacity-40 transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={periods.length <= 1 || activatingId === p.periodId || checkingDeleteId === p.periodId || savingPeriode || deleting || savingEdit}
                                   onClick={() => handleRequestDeletePeriod(p)}
                                   title={`Hapus periode ${p.periodName}`}
                                   aria-label={`Hapus periode ${p.periodName}`}
@@ -608,6 +693,92 @@ export function ProfilPage({
           </p>
         </div>
       </div>
+
+      {editTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full shadow-xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+              <h3 className="text-base font-semibold text-slate-900">Edit Periode Pengawasan</h3>
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditTarget(null)}
+                aria-label="Tutup dialog"
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditPeriod} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Nama Periode *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={40}
+                  value={editName}
+                  onChange={(e) => handleEditNameChange(e.target.value)}
+                  placeholder="Contoh: 2026 atau 2026/2027"
+                  className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tahun Mulai (opsional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1990}
+                    max={2150}
+                    value={editStartYear}
+                    onChange={(e) => setEditStartYear(e.target.value)}
+                    placeholder="2026"
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tahun Akhir (opsional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1990}
+                    max={2150}
+                    value={editEndYear}
+                    onChange={(e) => setEditEndYear(e.target.value)}
+                    placeholder="2027"
+                    className="w-full px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Mengubah nama atau rentang tahun periode tidak memindahkan maupun menghapus data sekolah, pengawas, pembagian binaan, pengumuman, dan permohonan yang tersimpan di dalam periode ini.
+              </p>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingEdit}
+                  onClick={() => setEditTarget(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit || editName.trim().length < 2}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
