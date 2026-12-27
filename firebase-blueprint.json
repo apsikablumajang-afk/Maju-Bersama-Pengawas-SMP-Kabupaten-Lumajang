@@ -154,6 +154,18 @@
         "status": { "type": "string", "enum": ["dipublikasikan", "draft", "arsip"] },
         "pembuatNama": { "type": "string", "minLength": 1, "maxLength": 120 },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tautan": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": { "type": "string", "maxLength": 120 },
+              "url": { "type": "string", "minLength": 8, "maxLength": 1000, "pattern": "^https?://.*" }
+            },
+            "required": ["label", "url"]
+          }
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

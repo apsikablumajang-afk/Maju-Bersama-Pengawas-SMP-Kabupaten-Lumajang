@@ -149,6 +149,11 @@ export interface Permohonan {
   updatedAt?: Timestamp | null;
 }
 
+export interface PengumumanLink {
+  label: string;
+  url: string;
+}
+
 export interface Pengumuman {
   id: string;
   judul: string;
@@ -157,6 +162,7 @@ export interface Pengumuman {
   status: AnnouncementStatus;
   pembuatNama: string;
   createdBy: string;
+  tautan?: PengumumanLink[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

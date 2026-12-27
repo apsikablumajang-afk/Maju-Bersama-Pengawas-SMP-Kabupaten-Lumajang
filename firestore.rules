@@ -255,6 +255,27 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTautanItem(item) {
+      return item is map
+        && item.keys().hasAll(['label', 'url'])
+        && item.keys().hasOnly(['label', 'url'])
+        && item.label is string && item.label.size() <= 120
+        && item.url is string && item.url.size() >= 8 && item.url.size() <= 1000
+        && item.url.matches('^https?://.*');
+    }
+
+    function isOptTautan(data) {
+      return !('tautan' in data) || (
+        data.tautan is list
+        && data.tautan.size() <= 5
+        && (data.tautan.size() < 1 || isValidTautanItem(data.tautan[0]))
+        && (data.tautan.size() < 2 || isValidTautanItem(data.tautan[1]))
+        && (data.tautan.size() < 3 || isValidTautanItem(data.tautan[2]))
+        && (data.tautan.size() < 4 || isValidTautanItem(data.tautan[3]))
+        && (data.tautan.size() < 5 || isValidTautanItem(data.tautan[4]))
+      );
+    }
+
     function isValidPengumuman(data) {
       return data.keys().hasAll([
           'judul', 'isi', 'tanggalPublikasi', 'status', 'pembuatNama',
@@ -262,7 +283,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'judul', 'isi', 'tanggalPublikasi', 'status', 'pembuatNama',
-          'createdBy', 'createdAt', 'updatedAt'
+          'createdBy', 'tautan', 'createdAt', 'updatedAt'
         ])
         && data.judul is string && data.judul.size() >= 2 && data.judul.size() <= 160
         && data.isi is string && data.isi.size() >= 2 && data.isi.size() <= 4000
@@ -270,6 +291,7 @@ service cloud.firestore {
         && data.status in ['dipublikasikan', 'draft', 'arsip']
         && data.pembuatNama is string && data.pembuatNama.size() >= 1 && data.pembuatNama.size() <= 120
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && isOptTautan(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

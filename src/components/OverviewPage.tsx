@@ -23,6 +23,7 @@ import {
   UserCheck,
   Clock,
   RotateCcw,
+  Link2,
 } from 'lucide-react';
 import {
   KECAMATAN_LUMAJANG,
@@ -519,13 +520,32 @@ export function OverviewPage({
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {latestAnnouncements.map((p) => (
-              <div key={p.id} className="border border-slate-200 rounded-lg p-4">
-                <p className="text-[11px] text-slate-500 mb-1">{p.tanggalPublikasi}</p>
-                <p className="text-sm font-semibold text-slate-900 mb-1 line-clamp-1">{p.judul}</p>
-                <p className="text-xs text-slate-600 line-clamp-2">{p.isi}</p>
-              </div>
-            ))}
+            {latestAnnouncements.map((p) => {
+              const safeLinks = (p.tautan || []).filter((l) => /^https?:\/\//i.test((l.url || '').trim()));
+              return (
+                <div key={p.id} className="border border-slate-200 rounded-lg p-4">
+                  <p className="text-[11px] text-slate-500 mb-1">{p.tanggalPublikasi}</p>
+                  <p className="text-sm font-semibold text-slate-900 mb-1 line-clamp-1">{p.judul}</p>
+                  <p className="text-xs text-slate-600 line-clamp-2">{p.isi}</p>
+                  {safeLinks.length > 0 && (
+                    <a
+                      href={safeLinks[0].url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 hover:underline max-w-full"
+                    >
+                      <Link2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {safeLinks[0].label?.trim() || 'Buka Tautan'}
+                      </span>
+                      {safeLinks.length > 1 && (
+                        <span className="text-slate-500 shrink-0">(+{safeLinks.length - 1})</span>
+                      )}
+                    </a>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

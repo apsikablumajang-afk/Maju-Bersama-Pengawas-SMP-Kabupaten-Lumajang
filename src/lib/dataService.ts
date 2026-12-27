@@ -28,6 +28,7 @@ import {
   type PembagianSekolah,
   type Pengawas,
   type Pengumuman,
+  type PengumumanLink,
   type Permohonan,
   type RequestStatus,
   type RequestType,
@@ -1130,6 +1131,27 @@ export async function unassignSchoolAtomic(
 // ------------------------------------------------------------------
 // Pengumuman
 // ------------------------------------------------------------------
+export const MAX_PENGUMUMAN_LINKS = 5;
+
+function normalizePengumumanLinks(links?: PengumumanLink[]): PengumumanLink[] {
+  if (!links || links.length === 0) return [];
+  const result: PengumumanLink[] = [];
+  for (const item of links) {
+    const url = (item.url || '').trim();
+    const label = (item.label || '').trim().slice(0, 120);
+    if (!url) continue;
+    if (!/^https?:\/\/\S+/i.test(url)) {
+      throw new Error('Setiap alamat tautan harus diawali dengan https:// atau http://');
+    }
+    if (url.length < 8 || url.length > 1000) {
+      throw new Error('Panjang alamat tautan maksimal 1.000 karakter.');
+    }
+    result.push({ label, url });
+    if (result.length >= MAX_PENGUMUMAN_LINKS) break;
+  }
+  return result;
+}
+
 export async function savePengumuman(
   actor: UserProfile,
   input: {
@@ -1138,9 +1160,11 @@ export async function savePengumuman(
     isi: string;
     tanggalPublikasi: string;
     status: AnnouncementStatus;
+    tautan?: PengumumanLink[];
   },
   activePengawasList: Pengawas[],
 ): Promise<void> {
+  const cleanLinks = normalizePengumumanLinks(input.tautan);
   try {
     const batch = writeBatch(db);
     const ref = input.id
@@ -1153,6 +1177,7 @@ export async function savePengumuman(
         isi: input.isi.trim().slice(0, 4000),
         tanggalPublikasi: input.tanggalPublikasi,
         status: input.status,
+        tautan: cleanLinks,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1161,6 +1186,7 @@ export async function savePengumuman(
         isi: input.isi.trim().slice(0, 4000),
         tanggalPublikasi: input.tanggalPublikasi,
         status: input.status,
+        tautan: cleanLinks,
         pembuatNama: actor.fullName.slice(0, 120),
         createdBy: actor.uid,
         createdAt: serverTimestamp(),
@@ -1193,7 +1219,7 @@ export async function savePengumuman(
         'pengumuman',
         ref.id,
         null,
-        { judul: input.judul.trim(), status: input.status },
+        { judul: input.judul.trim(), status: input.status, jumlahTautan: cleanLinks.length },
       ),
     );
     await batch.commit();
