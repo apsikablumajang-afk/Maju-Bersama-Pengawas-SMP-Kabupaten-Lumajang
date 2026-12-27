@@ -124,13 +124,13 @@ export function DashboardLayout({
   const sidebarContent = (
     <div className="flex flex-col h-full bg-navy-900 text-slate-200 select-none">
       {/* Brand header */}
-      <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between gap-2">
+      <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-sm font-bold text-white tracking-tight truncate">
-            Wilayah Pengawasan SMP
+          <p className="text-xs font-bold text-white tracking-tight leading-snug">
+            RPS: RUANG PENGAWAS SEKOLAH
           </p>
-          <p className="text-xs text-blue-200/80 truncate mt-0.5">
-            Kabupaten Lumajang
+          <p className="text-[11px] font-medium text-blue-200/85 tracking-wide leading-snug mt-0.5">
+            SMP KABUPATEN LUMAJANG
           </p>
         </div>
         <button
