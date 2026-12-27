@@ -1,0 +1,263 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Akun pengguna portal (Super Admin atau Pengawas Sekolah).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "nip": { "type": "string", "maxLength": 30 },
+        "nik": { "type": "string", "maxLength": 20 },
+        "pangkat": { "type": "string", "maxLength": 80 },
+        "jabatan": { "type": "string", "maxLength": 100 },
+        "jenjang": { "type": "string", "maxLength": 40 },
+        "nomorHp": { "type": "string", "maxLength": 30 },
+        "kecamatanTugas": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["super_admin", "pengawas"] },
+        "approvalStatus": { "type": "string", "enum": ["pending", "active", "rejected", "inactive"] },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "notifEnabled": { "type": "boolean" },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "nip", "nik", "pangkat", "jabatan", "jenjang", "nomorHp", "kecamatanTugas", "photoUrl", "role", "approvalStatus", "rejectionReason", "notifEnabled", "keterangan", "createdAt", "updatedAt"]
+    },
+    "Pengawas": {
+      "title": "Pengawas",
+      "description": "Master data Pengawas Sekolah jenjang SMP Kabupaten Lumajang.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "nip": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "pangkat": { "type": "string", "maxLength": 80 },
+        "jabatan": { "type": "string", "maxLength": 100 },
+        "jenjang": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 150 },
+        "nomorHp": { "type": "string", "maxLength": 30 },
+        "kecamatanTugas": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "pending", "rejected", "inactive"] },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "nip", "nama", "pangkat", "jabatan", "jenjang", "email", "nomorHp", "kecamatanTugas", "status", "keterangan", "createdAt", "updatedAt"]
+    },
+    "Sekolah": {
+      "title": "Sekolah",
+      "description": "Master data satuan pendidikan jenjang SMP Kabupaten Lumajang.",
+      "type": "object",
+      "properties": {
+        "npsn": { "type": "string", "minLength": 8, "maxLength": 10, "pattern": "^[0-9]{8,10}$" },
+        "namaSekolah": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "statusSekolah": { "type": "string", "enum": ["Negeri", "Swasta"] },
+        "alamat": { "type": "string", "maxLength": 300 },
+        "desa": { "type": "string", "maxLength": 100 },
+        "kecamatan": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "namaKepalaSekolah": { "type": "string", "maxLength": 120 },
+        "nomorHp": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 150 },
+        "jumlahSiswa": { "type": "number" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "hasCoordinates": { "type": "boolean" },
+        "assignedPengawasId": { "type": "string", "maxLength": 128 },
+        "assignedPengawasUid": { "type": "string", "maxLength": 128 },
+        "assignedPengawasNama": { "type": "string", "maxLength": 120 },
+        "assignedPeriode": { "type": "string", "maxLength": 40 },
+        "statusBinaan": { "type": "string", "enum": ["Sudah Dibina", "Belum Dibina"] },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["aktif", "nonaktif"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["npsn", "namaSekolah", "statusSekolah", "alamat", "desa", "kecamatan", "namaKepalaSekolah", "nomorHp", "email", "jumlahSiswa", "hasCoordinates", "assignedPengawasId", "assignedPengawasUid", "assignedPengawasNama", "assignedPeriode", "statusBinaan", "keterangan", "status", "createdAt", "updatedAt"]
+    },
+    "PembagianSekolah": {
+      "title": "PembagianSekolah",
+      "description": "Data penugasan pengawas terhadap sekolah binaan pada periode tertentu.",
+      "type": "object",
+      "properties": {
+        "sekolahId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "npsn": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "kecamatan": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "statusSekolah": { "type": "string", "enum": ["Negeri", "Swasta"] },
+        "pengawasId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "pengawasUid": { "type": "string", "maxLength": 128 },
+        "pengawasNama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "periode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "tanggalMulai": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "tanggalSelesai": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["aktif", "arsip"] },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sekolahId", "npsn", "namaSekolah", "kecamatan", "statusSekolah", "pengawasId", "pengawasUid", "pengawasNama", "periode", "tanggalMulai", "tanggalSelesai", "status", "keterangan", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RiwayatPembagian": {
+      "title": "RiwayatPembagian",
+      "description": "Riwayat perubahan penugasan pembagian sekolah binaan.",
+      "type": "object",
+      "properties": {
+        "pembagianId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sekolahId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "namaSekolah": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "npsn": { "type": "string", "maxLength": 20 },
+        "periode": { "type": "string", "maxLength": 40 },
+        "pengawasLamaId": { "type": "string", "maxLength": 128 },
+        "pengawasLamaNama": { "type": "string", "maxLength": 120 },
+        "pengawasLamaUid": { "type": "string", "maxLength": 128 },
+        "pengawasBaruId": { "type": "string", "maxLength": 128 },
+        "pengawasBaruNama": { "type": "string", "maxLength": 120 },
+        "pengawasBaruUid": { "type": "string", "maxLength": 128 },
+        "tanggalPerubahan": { "type": "string", "format": "date-time" },
+        "alasanPerubahan": { "type": "string", "maxLength": 500 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userNama": { "type": "string", "minLength": 1, "maxLength": 120 }
+      },
+      "required": ["pembagianId", "sekolahId", "namaSekolah", "npsn", "periode", "pengawasLamaId", "pengawasLamaNama", "pengawasLamaUid", "pengawasBaruId", "pengawasBaruNama", "pengawasBaruUid", "tanggalPerubahan", "alasanPerubahan", "userId", "userNama"]
+    },
+    "Permohonan": {
+      "title": "Permohonan",
+      "description": "Permohonan koreksi profil atau perubahan pembagian sekolah binaan dari pengawas.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userNama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "jenis": { "type": "string", "enum": ["koreksi_profil", "perubahan_pembagian"] },
+        "sekolahId": { "type": "string", "maxLength": 128 },
+        "namaSekolah": { "type": "string", "maxLength": 160 },
+        "judul": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "pesan": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["menunggu", "disetujui", "ditolak"] },
+        "tanggapanAdmin": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userNama", "jenis", "sekolahId", "namaSekolah", "judul", "pesan", "status", "tanggapanAdmin", "createdAt", "updatedAt"]
+    },
+    "Pengumuman": {
+      "title": "Pengumuman",
+      "description": "Pengumuman resmi dari administrator portal.",
+      "type": "object",
+      "properties": {
+        "judul": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "isi": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "tanggalPublikasi": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "status": { "type": "string", "enum": ["dipublikasikan", "draft", "arsip"] },
+        "pembuatNama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["judul", "isi", "tanggalPublikasi", "status", "pembuatNama", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Notifikasi": {
+      "title": "Notifikasi",
+      "description": "Notifikasi dalam aplikasi untuk admin dan pengawas.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "judul": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "pesan": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "kategori": { "type": "string", "enum": ["pendaftaran", "persetujuan", "penolakan", "pembagian", "pengumuman", "permohonan", "sistem"] },
+        "statusBaca": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "judul", "pesan", "kategori", "statusBaca", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Rekam jejak aktivitas pengguna yang tidak dapat diubah.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userNama": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userEmail": { "type": "string", "maxLength": 150 },
+        "aktivitas": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tabelData": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "dataSebelum": { "type": "string", "maxLength": 3000 },
+        "dataSesudah": { "type": "string", "maxLength": 3000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userNama", "userEmail", "aktivitas", "tabelData", "targetId", "dataSebelum", "dataSesudah", "createdAt"]
+    },
+    "Setting": {
+      "title": "Setting",
+      "description": "Pengaturan portal seperti periode tahun pengawasan aktif.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "value": { "type": "string", "maxLength": 200 },
+        "label": { "type": "string", "maxLength": 160 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "label", "updatedBy", "updatedAt"]
+    },
+    "NipRegistry": {
+      "title": "NipRegistry",
+      "description": "Registri bebas PII untuk validasi duplikasi NIP saat pendaftaran.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil akun dan status persetujuan pengguna."
+    },
+    "/pengawas/{pengawasId}": {
+      "schema": { "$ref": "#/entities/Pengawas" },
+      "description": "Master data Pengawas Sekolah."
+    },
+    "/sekolah/{sekolahId}": {
+      "schema": { "$ref": "#/entities/Sekolah" },
+      "description": "Master data satuan pendidikan SMP Kabupaten Lumajang."
+    },
+    "/pembagian_sekolah/{pembagianId}": {
+      "schema": { "$ref": "#/entities/PembagianSekolah" },
+      "description": "Catatan penugasan aktif dan arsip pembagian sekolah binaan."
+    },
+    "/riwayat_pembagian/{riwayatId}": {
+      "schema": { "$ref": "#/entities/RiwayatPembagian" },
+      "description": "Riwayat perubahan penugasan pembagian sekolah binaan."
+    },
+    "/permohonan/{permohonanId}": {
+      "schema": { "$ref": "#/entities/Permohonan" },
+      "description": "Permohonan perubahan profil atau pembagian wilayah dari pengawas."
+    },
+    "/pengumuman/{pengumumanId}": {
+      "schema": { "$ref": "#/entities/Pengumuman" },
+      "description": "Pengumuman resmi administrator."
+    },
+    "/notifikasi/{notifikasiId}": {
+      "schema": { "$ref": "#/entities/Notifikasi" },
+      "description": "Notifikasi dalam aplikasi untuk admin dan pengawas."
+    },
+    "/audit_log/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Log audit aktivitas pengguna (khusus admin, immutable)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/Setting" },
+      "description": "Pengaturan global portal."
+    },
+    "/nip_registry/{nip}": {
+      "schema": { "$ref": "#/entities/NipRegistry" },
+      "description": "Registri bebas PII untuk mencegah duplikasi NIP."
+    }
+  }
+}

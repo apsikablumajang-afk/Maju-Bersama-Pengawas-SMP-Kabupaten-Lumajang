@@ -1,0 +1,6 @@
+{
+  "name": "Portal Wilayah Pengawasan SMP Kabupaten Lumajang",
+  "description": "Sistem informasi manajemen pembagian wilayah pengawasan sekolah jenjang SMP Dinas Pendidikan dan Kebudayaan Kabupaten Lumajang.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
