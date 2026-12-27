@@ -17,6 +17,7 @@ import {
 import {
   bootstrapSuperAdmin,
   fetchActivePeriode,
+  fetchCustomPeriodes,
   fetchUserProfile,
   isBootstrapAdminEmail,
   markAllNotificationsRead,
@@ -24,6 +25,7 @@ import {
 } from './lib/dataService';
 import {
   DEFAULT_PERIODE,
+  mergePeriodeOptions,
   type AuditLog,
   type NavMenuKey,
   type Notifikasi,
@@ -63,6 +65,7 @@ function PortalApp() {
 
   const [activeMenu, setActiveMenu] = useState<NavMenuKey>('ringkasan');
   const [activePeriode, setActivePeriode] = useState<string>(DEFAULT_PERIODE);
+  const [customPeriodes, setCustomPeriodes] = useState<string[]>([]);
 
   // Domain state loaded securely from Firestore
   const [schools, setSchools] = useState<Sekolah[]>([]);
@@ -96,8 +99,12 @@ function PortalApp() {
       const isAdmin = userProfile.role === 'super_admin';
 
       try {
-        const periodeVal = await fetchActivePeriode();
+        const [periodeVal, customList] = await Promise.all([
+          fetchActivePeriode(),
+          fetchCustomPeriodes(),
+        ]);
         setActivePeriode(periodeVal);
+        setCustomPeriodes(customList);
 
         if (isAdmin) {
           const [
@@ -428,6 +435,7 @@ function PortalApp() {
                 assignments={assignments}
                 riwayat={riwayat}
                 activePeriode={activePeriode}
+                periodeOptions={mergePeriodeOptions(customPeriodes, activePeriode)}
                 onRefresh={handleRefresh}
                 onToast={addToast}
               />
@@ -474,8 +482,10 @@ function PortalApp() {
               <ProfilPage
                 profile={activeProfile}
                 activePeriode={activePeriode}
+                customPeriodes={customPeriodes}
                 onProfileUpdated={handleRefresh}
                 onPeriodeUpdated={setActivePeriode}
+                onCustomPeriodesUpdated={setCustomPeriodes}
                 onToast={addToast}
               />
             )}

@@ -256,7 +256,7 @@ export function DashboardLayout({
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
+            <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">
               Periode Aktif <span className="font-mono font-medium text-slate-800 ml-1 tabular-nums">{activePeriode}</span>
             </span>
 

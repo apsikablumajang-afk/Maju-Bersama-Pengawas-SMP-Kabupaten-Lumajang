@@ -1333,10 +1333,14 @@ export async function fetchActivePeriode(): Promise<string> {
 }
 
 export async function saveActivePeriode(actor: UserProfile, periode: string): Promise<void> {
+  const cleanPeriode = periode.trim().slice(0, 40);
+  if (!cleanPeriode) {
+    throw new Error('Nama periode tidak boleh kosong.');
+  }
   try {
     await setDoc(doc(db, 'settings', 'periode_aktif'), {
       key: 'periode_aktif',
-      value: periode.slice(0, 200),
+      value: cleanPeriode,
       label: 'Periode Tahun Pengawasan Aktif',
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
@@ -1349,11 +1353,66 @@ export async function saveActivePeriode(actor: UserProfile, periode: string): Pr
         'settings',
         'periode_aktif',
         null,
-        { periode },
+        { periode: cleanPeriode },
       ),
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/periode_aktif');
+  }
+}
+
+export async function fetchCustomPeriodes(): Promise<string[]> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'periode_list'));
+    if (!snap.exists()) return [];
+    const raw = String(snap.data().value || '');
+    return raw
+      .split('|')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0 && item.length <= 40);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomPeriodes(
+  actor: UserProfile,
+  list: string[],
+): Promise<string[]> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    const clean = item.replace(/\|/g, ' ').trim().slice(0, 40);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    unique.push(clean);
+  }
+  const encoded = unique.join('|');
+  if (encoded.length > 200) {
+    throw new Error('Daftar periode tambahan sudah mencapai batas maksimal. Hapus periode lama yang tidak digunakan.');
+  }
+  try {
+    await setDoc(doc(db, 'settings', 'periode_list'), {
+      key: 'periode_list',
+      value: encoded,
+      label: 'Daftar Periode Pengawasan Tambahan',
+      updatedBy: actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await addDoc(
+      collection(db, 'audit_log'),
+      buildAuditDoc(
+        actor,
+        'Perbarui Daftar Periode Pengawasan',
+        'settings',
+        'periode_list',
+        null,
+        { count: unique.length },
+      ),
+    );
+    return unique;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'settings/periode_list');
   }
 }
 

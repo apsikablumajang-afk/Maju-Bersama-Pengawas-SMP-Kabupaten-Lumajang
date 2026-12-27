@@ -255,6 +255,21 @@ export const PERIODE_OPTIONS = [
   '2027/2028',
 ] as const;
 
+export function mergePeriodeOptions(customPeriodes: string[] = [], activePeriode?: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const push = (val?: string) => {
+    const clean = (val || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    result.push(clean);
+  };
+  PERIODE_OPTIONS.forEach(push);
+  customPeriodes.forEach(push);
+  push(activePeriode);
+  return result;
+}
+
 export const STATUS_LABELS: Record<ApprovalStatus, string> = {
   pending: 'Menunggu Persetujuan',
   active: 'Aktif',

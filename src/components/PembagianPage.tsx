@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   AlertTriangle,
@@ -32,6 +32,7 @@ interface PembagianPageProps {
   assignments: PembagianSekolah[];
   riwayat: RiwayatPembagian[];
   activePeriode: string;
+  periodeOptions?: string[];
   onRefresh: () => Promise<void>;
   onToast: (type: 'success' | 'error' | 'warning' | 'info', title: string, message?: string) => void;
 }
@@ -43,6 +44,7 @@ export function PembagianPage({
   assignments,
   riwayat,
   activePeriode,
+  periodeOptions,
   onRefresh,
   onToast,
 }: PembagianPageProps) {
@@ -59,6 +61,12 @@ export function PembagianPage({
   // Manual assignment state
   const [selectedPengawasId, setSelectedPengawasId] = useState('');
   const [periode, setPeriode] = useState(activePeriode);
+
+  useEffect(() => {
+    setPeriode(activePeriode);
+  }, [activePeriode]);
+
+  const availablePeriodes = periodeOptions?.length ? periodeOptions : [...PERIODE_OPTIONS];
   const [tanggalMulai, setTanggalMulai] = useState(new Date().toISOString().slice(0, 10));
   const [tanggalSelesai, setTanggalSelesai] = useState('');
   const [keterangan, setKeterangan] = useState('');
@@ -273,7 +281,7 @@ export function PembagianPage({
               onChange={(e) => setPeriode(e.target.value)}
               className="px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-lg"
             >
-              {PERIODE_OPTIONS.map((p) => (
+              {availablePeriodes.map((p) => (
                 <option key={p} value={p}>{p}</option>
               ))}
             </select>
