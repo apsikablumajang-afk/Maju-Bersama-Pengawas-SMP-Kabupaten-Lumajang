@@ -281,6 +281,13 @@ export function downloadPengawasTemplate() {
   XLSX.writeFile(wb, 'template-import-pengawas-smp-lumajang.xlsx');
 }
 
+export interface ParsedSekolahRow extends SekolahInput {
+  hasStatusValue?: boolean;
+  coordInvalid?: boolean;
+  rawLatitude?: string;
+  rawLongitude?: string;
+}
+
 function getField(row: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
     const matched = Object.keys(row).find(
@@ -293,7 +300,47 @@ function getField(row: Record<string, unknown>, keys: string[]): string {
   return '';
 }
 
-export async function parseSekolahExcel(file: File): Promise<SekolahInput[]> {
+function cleanExcelNpsn(raw: string): string {
+  const trimmed = raw.replace(/['\u200B-\u200D\uFEFF]/g, '').trim();
+  const withoutTrailingZero = trimmed.replace(/\.0+$/, '');
+  return withoutTrailingZero.replace(/\s+/g, '');
+}
+
+function parseExcelCount(raw: string): number {
+  const cleaned = raw.trim();
+  if (!cleaned) return 0;
+  // Handle Indonesian thousands separator (e.g. "1.200") or comma separator ("1,200")
+  if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+    return Math.max(0, Math.min(50000, parseInt(cleaned.replace(/\./g, ''), 10) || 0));
+  }
+  if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
+    return Math.max(0, Math.min(50000, parseInt(cleaned.replace(/,/g, ''), 10) || 0));
+  }
+  const normalized = cleaned.replace(/,/g, '.');
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(50000, Math.round(num));
+}
+
+function parseExcelCoord(
+  raw: string,
+  kind: 'lat' | 'lng',
+): { value: number | null; invalid: boolean } {
+  const cleaned = raw.replace(/[\u00A0\u200B-\u200D\uFEFF°]/g, '').trim();
+  if (!cleaned || cleaned === '-') return { value: null, invalid: false };
+  // Convert Indonesian decimal comma (e.g. "-8,1512") to dot when no dot is present
+  const normalized =
+    cleaned.includes(',') && !cleaned.includes('.')
+      ? cleaned.replace(',', '.')
+      : cleaned;
+  const num = Number(normalized);
+  if (!Number.isFinite(num)) return { value: null, invalid: true };
+  const inRange = kind === 'lat' ? num >= -90 && num <= 90 : num >= -180 && num <= 180;
+  if (!inRange) return { value: null, invalid: true };
+  return { value: num, invalid: false };
+}
+
+export async function parseSekolahExcel(file: File): Promise<ParsedSekolahRow[]> {
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
   const ws = wb.Sheets[wb.SheetNames[0]];
@@ -301,24 +348,43 @@ export async function parseSekolahExcel(file: File): Promise<SekolahInput[]> {
 
   return json
     .map((row) => {
-      const latRaw = getField(row, ['latitude', 'lat']);
-      const lngRaw = getField(row, ['longitude', 'lng', 'lon']);
-      const latNum = latRaw !== '' ? Number(latRaw) : NaN;
-      const lngNum = lngRaw !== '' ? Number(lngRaw) : NaN;
-      const statusRaw = getField(row, ['status', 'status sekolah', 'negeri/swasta']);
+      const latRaw = getField(row, ['latitude', 'lat', 'lintang']);
+      const lngRaw = getField(row, ['longitude', 'lng', 'lon', 'bujur']);
+      const parsedLat = parseExcelCoord(latRaw, 'lat');
+      const parsedLng = parseExcelCoord(lngRaw, 'lng');
+      const statusRaw = getField(row, ['status', 'status sekolah', 'negeri/swasta']).toLowerCase();
+      const hasStatusValue = statusRaw.includes('swasta') || statusRaw.includes('negeri');
+      const hasPartialCoord =
+        (parsedLat.value !== null && parsedLng.value === null && !parsedLng.invalid) ||
+        (parsedLng.value !== null && parsedLat.value === null && !parsedLat.invalid);
+
       return {
-        npsn: getField(row, ['npsn']),
+        npsn: cleanExcelNpsn(getField(row, ['npsn'])),
         namaSekolah: getField(row, ['nama sekolah', 'nama_sekolah', 'sekolah', 'nama']),
-        statusSekolah: (statusRaw.toLowerCase().includes('swasta') ? 'Swasta' : 'Negeri') as 'Negeri' | 'Swasta',
+        statusSekolah: (statusRaw.includes('swasta') ? 'Swasta' : 'Negeri') as 'Negeri' | 'Swasta',
+        hasStatusValue,
         alamat: getField(row, ['alamat']),
         desa: getField(row, ['desa', 'desa/kelurahan', 'kelurahan']),
         kecamatan: getField(row, ['kecamatan']),
         namaKepalaSekolah: getField(row, ['kepala sekolah', 'nama kepala sekolah', 'kepsek']),
-        nomorHp: getField(row, ['no hp', 'no. hp', 'nomor hp', 'no hp kepala sekolah', 'telepon', 'hp']),
+        nomorHp: getField(row, [
+          'no hp',
+          'no. hp',
+          'no. hp kepala sekolah',
+          'no hp kepala sekolah',
+          'nomor hp',
+          'telepon',
+          'hp',
+        ]),
         email: getField(row, ['email', 'email sekolah']),
-        jumlahSiswa: Number(getField(row, ['jumlah siswa', 'jumlah peserta didik', 'siswa'])) || 0,
-        latitude: Number.isFinite(latNum) ? latNum : null,
-        longitude: Number.isFinite(lngNum) ? lngNum : null,
+        jumlahSiswa: parseExcelCount(
+          getField(row, ['jumlah siswa', 'jumlah peserta didik', 'siswa']),
+        ),
+        latitude: parsedLat.value,
+        longitude: parsedLng.value,
+        rawLatitude: latRaw || undefined,
+        rawLongitude: lngRaw || undefined,
+        coordInvalid: parsedLat.invalid || parsedLng.invalid || hasPartialCoord,
         keterangan: getField(row, ['keterangan', 'catatan']),
       };
     })

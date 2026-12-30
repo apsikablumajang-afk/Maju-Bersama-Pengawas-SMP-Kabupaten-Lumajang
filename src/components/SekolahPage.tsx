@@ -14,6 +14,7 @@ import {
   X,
   MapPin,
   School,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   KECAMATAN_LUMAJANG,
@@ -34,6 +35,7 @@ import {
   exportSekolahExcel,
   exportSekolahPDF,
   parseSekolahExcel,
+  type ParsedSekolahRow,
 } from '../lib/exportUtils';
 import { extractFriendlyError } from '../lib/firebase';
 import { ConfirmModal } from './ConfirmModal';
@@ -94,8 +96,39 @@ export function SekolahPage({
   const [deleteTarget, setDeleteTarget] = useState<Sekolah | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const [importPreview, setImportPreview] = useState<SekolahInput[] | null>(null);
+  const [importPreview, setImportPreview] = useState<ParsedSekolahRow[] | null>(null);
+  const [importUpdateExisting, setImportUpdateExisting] = useState(true);
   const [importing, setImporting] = useState(false);
+
+  const existingNpsnSet = useMemo(() => new Set(schools.map((s) => s.npsn)), [schools]);
+
+  const importStats = useMemo(() => {
+    if (!importPreview) {
+      return { newCount: 0, updateCount: 0, invalidNpsnCount: 0, invalidCoordCount: 0, duplicateInFileCount: 0 };
+    }
+    const seen = new Set<string>();
+    let newCount = 0;
+    let updateCount = 0;
+    let invalidNpsnCount = 0;
+    let invalidCoordCount = 0;
+    let duplicateInFileCount = 0;
+    for (const row of importPreview) {
+      const cleanNpsn = String(row.npsn || '').trim();
+      if (!NPSN_REGEX.test(cleanNpsn)) {
+        invalidNpsnCount++;
+        continue;
+      }
+      if (seen.has(cleanNpsn)) {
+        duplicateInFileCount++;
+        continue;
+      }
+      seen.add(cleanNpsn);
+      if (row.coordInvalid) invalidCoordCount++;
+      if (existingNpsnSet.has(cleanNpsn)) updateCount++;
+      else newCount++;
+    }
+    return { newCount, updateCount, invalidNpsnCount, invalidCoordCount, duplicateInFileCount };
+  }, [importPreview, existingNpsnSet]);
 
   const myAssignedCount = useMemo(
     () => schools.filter((s) => s.assignedPengawasUid === profile.uid).length,
@@ -219,6 +252,7 @@ export function SekolahPage({
         onToast('warning', 'Berkas Kosong', 'Tidak ditemukan baris data sekolah yang valid dalam berkas Excel.');
         return;
       }
+      setImportUpdateExisting(true);
       setImportPreview(parsed);
     } catch (err) {
       onToast('error', 'Gagal Membaca Excel', extractFriendlyError(err));
@@ -229,13 +263,23 @@ export function SekolahPage({
     if (!importPreview) return;
     setImporting(true);
     try {
-      const result = await importSekolahBatch(profile, importPreview, activePeriodId);
+      const result = await importSekolahBatch(profile, importPreview, activePeriodId, {
+        updateExisting: importUpdateExisting,
+      });
+      const totalProcessed = result.imported + result.updated;
       setImportPreview(null);
       await onRefresh();
+      const parts: string[] = [];
+      if (result.imported > 0) parts.push(`${result.imported} baru ditambahkan`);
+      if (result.updated > 0) parts.push(`${result.updated} data diperbarui`);
       onToast(
-        result.imported > 0 ? 'success' : 'warning',
-        `Import Selesai: ${result.imported} sekolah berhasil`,
-        result.skipped.length > 0 ? `${result.skipped.length} baris dilewati (duplikat atau NPSN tidak valid).` : undefined,
+        totalProcessed > 0 ? 'success' : 'warning',
+        totalProcessed > 0
+          ? `Import Selesai: ${parts.join(', ')}`
+          : 'Import Selesai: 0 sekolah diproses',
+        result.skipped.length > 0
+          ? `${result.skipped.length} baris dilewati (NPSN tidak valid, duplikat, atau tidak ada kolom baru).`
+          : undefined,
       );
     } catch (err) {
       onToast('error', 'Import Gagal', extractFriendlyError(err));
@@ -793,17 +837,46 @@ export function SekolahPage({
       {/* Excel Import Preview Modal */}
       {importPreview && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-xl">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[85vh] flex flex-col shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">Pratinjau Import Excel Data Sekolah</h3>
                 <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  {importPreview.length} baris ditemukan. Baris dengan NPSN duplikat atau tidak valid akan dilewati otomatis.
+                  {importPreview.length} baris ditemukan · {importStats.newCount} baru · {importStats.updateCount} sudah terdaftar
+                  {importStats.invalidNpsnCount > 0 ? ` · ${importStats.invalidNpsnCount} NPSN tidak valid` : ''}
+                  {importStats.duplicateInFileCount > 0 ? ` · ${importStats.duplicateInFileCount} duplikat di berkas` : ''}
                 </p>
               </div>
               <button type="button" onClick={() => setImportPreview(null)} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
+            </div>
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2.5">
+              <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={importUpdateExisting}
+                  onChange={(e) => setImportUpdateExisting(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-navy-900 focus:ring-blue-600"
+                />
+                <span>
+                  <span className="font-medium text-slate-900">
+                    Lengkapi / perbarui data sekolah yang sudah ada (NPSN sama)
+                  </span>
+                  <span className="block text-[11px] text-slate-500 mt-0.5">
+                    Kolom kosong di Excel tidak akan menghapus data lama, dan pembagian pengawas binaan tetap aman.
+                  </span>
+                </span>
+              </label>
+              {importStats.invalidCoordCount > 0 && (
+                <div className="flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    {importStats.invalidCoordCount} baris memiliki koordinat di luar format desimal valid (contoh benar:{' '}
+                    <span className="font-mono">-8.1512, 113.0852</span>). Koordinat tidak valid akan dilewati agar pin peta tidak rusak.
+                  </span>
+                </div>
+              )}
             </div>
             <div className="flex-1 overflow-auto p-4">
               <table className="w-full text-xs">
@@ -813,21 +886,57 @@ export function SekolahPage({
                     <th className="py-2 pr-3">Nama Sekolah</th>
                     <th className="py-2 pr-3">Status</th>
                     <th className="py-2 pr-3">Kecamatan</th>
+                    <th className="py-2 pr-3">Aksi</th>
                     <th className="py-2">Koordinat</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {importPreview.slice(0, 50).map((r, i) => (
-                    <tr key={`${r.npsn}-${i}`}>
-                      <td className="py-2 pr-3 font-mono">{r.npsn || '-'}</td>
-                      <td className="py-2 pr-3 font-medium text-slate-900">{r.namaSekolah}</td>
-                      <td className="py-2 pr-3">{r.statusSekolah}</td>
-                      <td className="py-2 pr-3">{r.kecamatan}</td>
-                      <td className="py-2 font-mono">{r.latitude !== null && r.longitude !== null ? `${r.latitude}, ${r.longitude}` : '-'}</td>
-                    </tr>
-                  ))}
+                  {importPreview.slice(0, 50).map((r, i) => {
+                    const validNpsn = NPSN_REGEX.test(String(r.npsn || '').trim());
+                    const exists = existingNpsnSet.has(String(r.npsn || '').trim());
+                    return (
+                      <tr key={`${r.npsn}-${i}`}>
+                        <td className="py-2 pr-3 font-mono whitespace-nowrap">{r.npsn || '-'}</td>
+                        <td className="py-2 pr-3 font-medium text-slate-900">{r.namaSekolah}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">{r.statusSekolah}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">{r.kecamatan}</td>
+                        <td className="py-2 pr-3 whitespace-nowrap">
+                          {!validNpsn ? (
+                            <span className="text-red-700 font-medium">NPSN tidak valid</span>
+                          ) : exists ? (
+                            importUpdateExisting ? (
+                              <span className="text-blue-700 font-medium">Perbarui</span>
+                            ) : (
+                              <span className="text-slate-400">Lewati</span>
+                            )
+                          ) : (
+                            <span className="text-emerald-700 font-medium">Baru</span>
+                          )}
+                        </td>
+                        <td className="py-2 font-mono whitespace-nowrap">
+                          {r.coordInvalid ? (
+                            <span
+                              className="text-amber-700"
+                              title={`Nilai di Excel: ${r.rawLatitude || '-'}, ${r.rawLongitude || '-'}`}
+                            >
+                              Format salah ({r.rawLatitude || '-'}, {r.rawLongitude || '-'})
+                            </span>
+                          ) : r.latitude !== null && r.longitude !== null ? (
+                            `${r.latitude}, ${r.longitude}`
+                          ) : (
+                            '-'
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+              {importPreview.length > 50 && (
+                <p className="text-[11px] text-slate-400 text-center mt-3">
+                  Menampilkan 50 dari {importPreview.length} baris pertama sebagai pratinjau.
+                </p>
+              )}
             </div>
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2.5">
               <button
@@ -841,10 +950,19 @@ export function SekolahPage({
               <button
                 type="button"
                 onClick={handleConfirmImport}
-                disabled={importing}
+                disabled={
+                  importing ||
+                  (importUpdateExisting
+                    ? importStats.newCount + importStats.updateCount === 0
+                    : importStats.newCount === 0)
+                }
                 className="px-5 py-2 text-sm font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg disabled:opacity-60"
               >
-                {importing ? 'Mengimpor...' : `Import ${importPreview.length} Sekolah`}
+                {importing
+                  ? 'Mengimpor...'
+                  : importUpdateExisting
+                    ? `Import (${importStats.newCount} Baru, ${importStats.updateCount} Perbarui)`
+                    : `Import ${importStats.newCount} Sekolah Baru`}
               </button>
             </div>
           </div>

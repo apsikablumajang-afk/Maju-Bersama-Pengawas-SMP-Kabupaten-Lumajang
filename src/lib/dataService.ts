@@ -1516,69 +1516,136 @@ export async function deleteSekolah(
   }
 }
 
+export interface SekolahImportRow extends SekolahInput {
+  hasStatusValue?: boolean;
+}
+
 export async function importSekolahBatch(
   actor: UserProfile,
-  rows: SekolahInput[],
+  rows: SekolahImportRow[],
   periodId: string,
-): Promise<{ imported: number; skipped: string[] }> {
+  options: { updateExisting?: boolean } = {},
+): Promise<{ imported: number; updated: number; skipped: string[] }> {
+  const updateExisting = options.updateExisting ?? true;
   const skipped: string[] = [];
   let imported = 0;
+  let updated = 0;
 
   const chunkSize = 150;
   const existingIds = new Set<string>();
   const existingSnap = await getDocs(query(periodCol(periodId, 'sekolah'), limit(1000)));
   existingSnap.forEach((d) => existingIds.add(d.id));
+  const processedInFile = new Set<string>();
 
   for (let i = 0; i < rows.length; i += chunkSize) {
     const chunk = rows.slice(i, i + chunkSize);
     const batch = writeBatch(db);
-    let ops = 0;
+    let batchImported = 0;
+    let batchUpdated = 0;
 
     for (const row of chunk) {
       const cleanNpsn = String(row.npsn || '').trim();
       if (!NPSN_REGEX.test(cleanNpsn)) {
-        skipped.push(`${row.namaSekolah || 'Baris tanpa nama'} (NPSN tidak valid: ${cleanNpsn})`);
+        skipped.push(`${row.namaSekolah || 'Baris tanpa nama'} (NPSN tidak valid: ${cleanNpsn || '-'})`);
         continue;
       }
-      if (existingIds.has(cleanNpsn)) {
-        skipped.push(`${row.namaSekolah} (NPSN ${cleanNpsn} duplikat)`);
+      if (processedInFile.has(cleanNpsn)) {
+        skipped.push(`${row.namaSekolah || cleanNpsn} (NPSN ${cleanNpsn} duplikat di dalam berkas)`);
         continue;
       }
-      existingIds.add(cleanNpsn);
+      processedInFile.add(cleanNpsn);
+
+      const cleanNama = String(row.namaSekolah || '').trim().slice(0, 160);
+      const cleanAlamat = String(row.alamat || '').trim().slice(0, 300);
+      const cleanDesa = String(row.desa || '').trim().slice(0, 100);
+      const cleanKecamatan = String(row.kecamatan || '').trim().slice(0, 80);
+      const cleanKepsek = String(row.namaKepalaSekolah || '').trim().slice(0, 120);
+      const cleanNoHp = String(row.nomorHp || '').trim().slice(0, 30);
+      const cleanEmail = String(row.email || '').trim().slice(0, 150);
+      const cleanKet = String(row.keterangan || '').trim().slice(0, 500);
+      const cleanSiswa = Math.min(50000, Math.max(0, Math.round(Number(row.jumlahSiswa) || 0)));
       const coords = normalizeCoords(row.latitude, row.longitude);
+
+      if (existingIds.has(cleanNpsn)) {
+        if (!updateExisting) {
+          skipped.push(`${cleanNama || cleanNpsn} (NPSN ${cleanNpsn} sudah terdaftar)`);
+          continue;
+        }
+        // Safe partial update: never touch assignedPengawas*, statusBinaan, status, periodId, npsn, createdAt
+        // and never overwrite populated fields with blank Excel cells.
+        const updatePayload: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (cleanNama.length >= 2) updatePayload.namaSekolah = cleanNama;
+        if (row.hasStatusValue !== false) {
+          updatePayload.statusSekolah = row.statusSekolah === 'Swasta' ? 'Swasta' : 'Negeri';
+        }
+        if (cleanAlamat) updatePayload.alamat = cleanAlamat;
+        if (cleanDesa) updatePayload.desa = cleanDesa;
+        if (cleanKecamatan.length >= 2) updatePayload.kecamatan = cleanKecamatan;
+        if (cleanKepsek) updatePayload.namaKepalaSekolah = cleanKepsek;
+        if (cleanNoHp) updatePayload.nomorHp = cleanNoHp;
+        if (cleanEmail) updatePayload.email = cleanEmail;
+        if (cleanSiswa > 0) updatePayload.jumlahSiswa = cleanSiswa;
+        if (cleanKet) updatePayload.keterangan = cleanKet;
+        if (coords.hasCoordinates) {
+          updatePayload.latitude = coords.latitude;
+          updatePayload.longitude = coords.longitude;
+          updatePayload.hasCoordinates = true;
+        }
+
+        if (Object.keys(updatePayload).length <= 1) {
+          skipped.push(`${cleanNama || cleanNpsn} (tidak ada data baru untuk dilengkapi)`);
+          continue;
+        }
+
+        batch.update(periodDoc(periodId, 'sekolah', cleanNpsn), updatePayload);
+        batchUpdated++;
+        updated++;
+        continue;
+      }
+
+      if (cleanNama.length < 2 || cleanKecamatan.length < 2) {
+        skipped.push(`${cleanNama || cleanNpsn} (nama sekolah atau kecamatan kosong)`);
+        continue;
+      }
+
+      existingIds.add(cleanNpsn);
       batch.set(periodDoc(periodId, 'sekolah', cleanNpsn), {
         periodId,
         npsn: cleanNpsn,
-        namaSekolah: String(row.namaSekolah || '').trim().slice(0, 160),
+        namaSekolah: cleanNama,
         statusSekolah: row.statusSekolah === 'Swasta' ? 'Swasta' : 'Negeri',
-        alamat: String(row.alamat || '').trim().slice(0, 300),
-        desa: String(row.desa || '').trim().slice(0, 100),
-        kecamatan: String(row.kecamatan || '').trim().slice(0, 80),
-        namaKepalaSekolah: String(row.namaKepalaSekolah || '').trim().slice(0, 120),
-        nomorHp: String(row.nomorHp || '').trim().slice(0, 30),
-        email: String(row.email || '').trim().slice(0, 150),
-        jumlahSiswa: Math.max(0, Math.round(Number(row.jumlahSiswa) || 0)),
+        alamat: cleanAlamat,
+        desa: cleanDesa,
+        kecamatan: cleanKecamatan,
+        namaKepalaSekolah: cleanKepsek,
+        nomorHp: cleanNoHp,
+        email: cleanEmail,
+        jumlahSiswa: cleanSiswa,
         ...coords,
         assignedPengawasId: '',
         assignedPengawasUid: '',
         assignedPengawasNama: '',
         assignedPeriode: '',
         statusBinaan: 'Belum Dibina',
-        keterangan: String(row.keterangan || '').trim().slice(0, 500),
+        keterangan: cleanKet,
         status: 'aktif',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      ops++;
+      batchImported++;
       imported++;
     }
 
-    if (ops > 0) {
+    if (batchImported + batchUpdated > 0) {
       batch.set(
         doc(collection(db, 'audit_log')),
         buildAuditDoc(actor, 'Import Excel Data Sekolah', 'sekolah', periodId, null, {
           periodId,
-          jumlahDiimport: ops,
+          jumlahDitambah: batchImported,
+          jumlahDiperbarui: batchUpdated,
+          modeUpdateExisting: updateExisting,
         }),
       );
       try {
@@ -1589,7 +1656,7 @@ export async function importSekolahBatch(
     }
   }
 
-  return { imported, skipped };
+  return { imported, updated, skipped };
 }
 
 // ------------------------------------------------------------------
