@@ -92,6 +92,7 @@ export function PembagianPage({
     sekolah: Sekolah;
     targetPengawas: Pengawas;
     mode: 'assign' | 'unassign';
+    source?: 'matriks' | 'pengganti';
   } | null>(null);
 
   // Pull from previous period & Excel import state
@@ -268,28 +269,43 @@ export function PembagianPage({
         );
         onToast('info', 'Penugasan Diarsipkan', `${pendingMatrixAction.sekolah.namaSekolah} kini berstatus belum dibina.`);
       } else {
+        const isReplacement = pendingMatrixAction.source === 'pengganti';
+        const effectiveStart = isReplacement
+          ? tanggalMulai || new Date().toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+        const effectiveEnd = isReplacement ? tanggalSelesai : '';
+        const effectiveNote = isReplacement
+          ? keterangan.trim() || 'Dipindahkan melalui kolom Pengawas Pengganti'
+          : 'Ditetapkan melalui tabel matriks pembagian wilayah';
+
         await assignSingleSchoolAtomic(
           profile,
           pendingMatrixAction.sekolah,
           pendingMatrixAction.targetPengawas,
           {
             periode,
-            tanggalMulai: new Date().toISOString().slice(0, 10),
-            tanggalSelesai: '',
-            keterangan: 'Ditetapkan melalui tabel matriks pembagian wilayah',
+            tanggalMulai: effectiveStart,
+            tanggalSelesai: effectiveEnd,
+            keterangan: effectiveNote,
           },
           activePeriodId,
         );
         onToast(
           'success',
-          'Penugasan Diperbarui',
+          isReplacement ? 'Pengawas Berhasil Dipindahkan' : 'Penugasan Diperbarui',
           `${pendingMatrixAction.sekolah.namaSekolah} → ${pendingMatrixAction.targetPengawas.nama}`,
         );
       }
       setPendingMatrixAction(null);
       await onRefresh();
     } catch (err) {
-      onToast('error', 'Gagal Memperbarui Matriks', extractFriendlyError(err));
+      onToast(
+        'error',
+        pendingMatrixAction.source === 'pengganti'
+          ? 'Gagal Memindahkan Pengawas'
+          : 'Gagal Memperbarui Matriks',
+        extractFriendlyError(err),
+      );
     } finally {
       setMatrixBusy(false);
     }
@@ -574,14 +590,14 @@ export function PembagianPage({
               </label>
             </div>
 
-            <div className="max-h-[540px] overflow-y-auto">
+            <div className="max-h-[540px] overflow-auto">
               {filteredManualSchools.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500">
                   Tidak ada sekolah sesuai filter.
                 </div>
               ) : (
                 <table className="w-full text-xs">
-                  <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-left text-slate-600">
+                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-left text-slate-600">
                     <tr>
                       <th className="px-4 py-2.5 w-10">
                         <input
@@ -604,6 +620,7 @@ export function PembagianPage({
                       <th className="px-3 py-2.5">Kecamatan</th>
                       <th className="px-3 py-2.5">Status</th>
                       <th className="px-3 py-2.5">Pengawas Saat Ini</th>
+                      <th className="px-3 py-2.5 min-w-[185px]">Pengawas Pengganti</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -614,6 +631,9 @@ export function PembagianPage({
                         selectedPengawasId &&
                         s.assignedPengawasId &&
                         s.assignedPengawasId !== selectedPengawasId;
+                      const replacementOptions = activePengawas.filter(
+                        (p) => p.id !== s.assignedPengawasId,
+                      );
                       return (
                         <tr
                           key={s.id}
@@ -632,8 +652,8 @@ export function PembagianPage({
                             <p className="font-medium text-slate-900">{s.namaSekolah}</p>
                             <p className="text-[11px] font-mono text-slate-500">{s.npsn}</p>
                           </td>
-                          <td className="px-3 py-2.5 text-slate-700">{s.kecamatan}</td>
-                          <td className="px-3 py-2.5 text-slate-600">{s.statusSekolah}</td>
+                          <td className="px-3 py-2.5 text-slate-700 whitespace-nowrap">{s.kecamatan}</td>
+                          <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">{s.statusSekolah}</td>
                           <td className="px-3 py-2.5">
                             {s.assignedPengawasNama ? (
                               <span className={isOther ? 'text-amber-800 font-medium' : 'text-slate-700'}>
@@ -643,6 +663,40 @@ export function PembagianPage({
                             ) : (
                               <span className="text-amber-700 font-medium">Belum dibina</span>
                             )}
+                          </td>
+                          <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                            <select
+                              aria-label={`Pengawas pengganti untuk ${s.namaSekolah}`}
+                              value={
+                                pendingMatrixAction?.source === 'pengganti' &&
+                                pendingMatrixAction.sekolah.id === s.id
+                                  ? pendingMatrixAction.targetPengawas.id
+                                  : ''
+                              }
+                              disabled={matrixBusy || replacementOptions.length === 0}
+                              onChange={(e) => {
+                                const target = replacementOptions.find((p) => p.id === e.target.value);
+                                if (!target) return;
+                                setPendingMatrixAction({
+                                  sekolah: s,
+                                  targetPengawas: target,
+                                  mode: 'assign',
+                                  source: 'pengganti',
+                                });
+                              }}
+                              className="w-full min-w-[165px] max-w-[220px] px-2 py-1.5 text-[11px] bg-white border border-slate-300 rounded-md text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50"
+                            >
+                              <option value="">
+                                {replacementOptions.length === 0
+                                  ? 'Tidak ada pengganti'
+                                  : '-- Pilih pengganti --'}
+                              </option>
+                              {replacementOptions.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.nama}
+                                </option>
+                              ))}
+                            </select>
                           </td>
                         </tr>
                       );
