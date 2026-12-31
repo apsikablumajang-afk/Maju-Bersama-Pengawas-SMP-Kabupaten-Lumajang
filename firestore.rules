@@ -72,6 +72,17 @@ service cloud.firestore {
         get(userDocPath(request.auth.uid)).data.approvalStatus == 'active';
     }
 
+    function tokenEmailHash() {
+      return hashing.sha256(request.auth.token.email.lower().toUtf8()).toHexString().lower();
+    }
+
+    function hasActivePreauthorizedEmail() {
+      return hasTokenEmail()
+        && exists(/databases/$(database)/documents/authorized_emails/$(tokenEmailHash()))
+        && get(/databases/$(database)/documents/authorized_emails/$(tokenEmailHash())).data.status == 'active'
+        && get(/databases/$(database)/documents/authorized_emails/$(tokenEmailHash())).data.email == request.auth.token.email.lower();
+    }
+
     function isOptLatitude(data) {
       return !('latitude' in data) || data.latitude == null || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90);
     }
@@ -382,6 +393,36 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAuthorizedEmail(data, emailHash) {
+      return data.keys().hasAll([
+          'emailHash', 'email', 'periodId', 'pengawasId', 'nip', 'nama',
+          'pangkat', 'jabatan', 'jenjang', 'nomorHp', 'kecamatanTugas',
+          'keterangan', 'status', 'linkedUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'emailHash', 'email', 'periodId', 'pengawasId', 'nip', 'nama',
+          'pangkat', 'jabatan', 'jenjang', 'nomorHp', 'kecamatanTugas',
+          'keterangan', 'status', 'linkedUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.emailHash)
+        && data.emailHash == emailHash
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 150
+        && isValidId(data.periodId)
+        && isValidId(data.pengawasId)
+        && data.nip is string && data.nip.size() <= 30
+        && data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 120
+        && data.pangkat is string && data.pangkat.size() <= 80
+        && data.jabatan is string && data.jabatan.size() <= 100
+        && data.jenjang is string && data.jenjang.size() <= 40
+        && data.nomorHp is string && data.nomorHp.size() <= 30
+        && data.kecamatanTugas is string && data.kecamatanTugas.size() <= 80
+        && data.keterangan is string && data.keterangan.size() <= 500
+        && data.status in ['active', 'inactive', 'pending', 'rejected']
+        && data.linkedUid is string && data.linkedUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // PERIOD-ISOLATED OPERATIONAL DATA (/periods/{periodId}/...)
     // Enforces strict logical & physical isolation per supervision period
@@ -422,14 +463,27 @@ service cloud.firestore {
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isAdmin()
+        allow update: if isVerified()
           && isValidId(periodId)
           && isValidId(pengawasId)
           && isValidPengawas(incoming())
           && isStrictPeriodIdMatch(incoming(), periodId)
           && isOptPeriodIdMatch(existing(), periodId)
           && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time;
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isActivePengawas()
+              && isActivePeriod(periodId)
+              && hasTokenEmail()
+              && existing().status == 'active'
+              && existing().userId == ''
+              && existing().email.lower() == request.auth.token.email.lower()
+              && incoming().userId == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'updatedAt'])
+            )
+          );
 
         allow delete: if isAdmin() && isValidId(periodId) && isValidId(pengawasId);
       }
@@ -474,6 +528,18 @@ service cloud.firestore {
                 'namaKepalaSekolah', 'nomorHp', 'email', 'jumlahSiswa',
                 'latitude', 'longitude', 'hasCoordinates', 'keterangan', 'updatedAt'
               ])
+            )
+            || (
+              isActivePengawas()
+              && isActivePeriod(periodId)
+              && existing().assignedPengawasId != ''
+              && existing().assignedPengawasUid == ''
+              && isValidId(existing().assignedPengawasId)
+              && exists(/databases/$(database)/documents/periods/$(periodId)/pengawas/$(existing().assignedPengawasId))
+              && get(/databases/$(database)/documents/periods/$(periodId)/pengawas/$(existing().assignedPengawasId)).data.userId == request.auth.uid
+              && get(/databases/$(database)/documents/periods/$(periodId)/pengawas/$(existing().assignedPengawasId)).data.status == 'active'
+              && incoming().assignedPengawasUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['assignedPengawasUid', 'updatedAt'])
             )
           );
 
@@ -620,6 +686,15 @@ service cloud.firestore {
             && userId == request.auth.uid
             && incoming().email.lower() == request.auth.token.email.lower()
             && incoming().role == 'pengawas'
+            && incoming().approvalStatus == 'active'
+            && incoming().rejectionReason == ''
+            && hasActivePreauthorizedEmail()
+          )
+          || (
+            hasTokenEmail()
+            && userId == request.auth.uid
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == 'pengawas'
             && incoming().approvalStatus == 'pending'
             && incoming().rejectionReason == ''
           )
@@ -643,6 +718,19 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'nomorHp', 'pangkat', 'jabatan', 'kecamatanTugas',
               'photoUrl', 'notifEnabled', 'updatedAt'
+            ])
+          )
+          || (
+            userId == request.auth.uid
+            && existing().approvalStatus == 'pending'
+            && existing().role == 'pengawas'
+            && hasActivePreauthorizedEmail()
+            && incoming().email == existing().email
+            && incoming().role == 'pengawas'
+            && incoming().approvalStatus == 'active'
+            && incoming().rejectionReason == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus', 'rejectionReason', 'updatedAt'
             ])
           )
           || (
@@ -710,6 +798,13 @@ service cloud.firestore {
           isAdmin()
           || (incoming().tabelData == 'users' && incoming().aktivitas == 'Pendaftaran Akun Pengawas')
           || (
+            hasTokenEmail()
+            && incoming().tabelData == 'users'
+            && incoming().aktivitas == 'Aktivasi Otomatis Akun Pengawas'
+            && incoming().targetId == request.auth.uid
+            && hasActivePreauthorizedEmail()
+          )
+          || (
             isActivePengawas()
             && incoming().tabelData == 'sekolah'
             && incoming().aktivitas == 'Ubah Data Sekolah'
@@ -756,6 +851,41 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isAdmin() && isValidId(nip);
+    }
+
+    // 6. Pre-Authorized Supervisor Emails (hashed ID, zero PII enumeration)
+    match /authorized_emails/{emailHash} {
+      allow get: if isVerified() && isValidId(emailHash) && (
+        isAdmin() || (hasTokenEmail() && emailHash == tokenEmailHash())
+      );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(emailHash)
+        && isValidAuthorizedEmail(incoming(), emailHash)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(emailHash)
+        && isValidAuthorizedEmail(incoming(), emailHash)
+        && incoming().emailHash == existing().emailHash
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            hasTokenEmail()
+            && emailHash == tokenEmailHash()
+            && existing().status == 'active'
+            && (existing().linkedUid == '' || existing().linkedUid == request.auth.uid)
+            && incoming().linkedUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['linkedUid', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(emailHash);
     }
 
     // ------------------------------------------------------------------

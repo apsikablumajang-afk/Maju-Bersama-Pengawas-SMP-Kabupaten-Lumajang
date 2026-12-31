@@ -581,7 +581,7 @@ export function AuthScreen({
             <div className="flex items-start gap-2.5">
               <Clock className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
               <p>
-                Pendaftar baru sebagai Pengawas Sekolah akan diarahkan ke formulir biodata dan menunggu persetujuan Administrator Utama.
+                Pengawas yang emailnya telah didaftarkan oleh Super Admin di menu Data Pengawas dapat langsung masuk. Pendaftar baru akan diarahkan ke formulir biodata untuk persetujuan.
               </p>
             </div>
           </div>

@@ -245,6 +245,30 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "createdAt"]
+    },
+    "AuthorizedEmail": {
+      "title": "AuthorizedEmail",
+      "description": "Registri email Pengawas Sekolah yang diinput langsung oleh Super Admin agar dapat login tanpa menunggu persetujuan.",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "periodId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pengawasId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nip": { "type": "string", "maxLength": 30 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "pangkat": { "type": "string", "maxLength": 80 },
+        "jabatan": { "type": "string", "maxLength": 100 },
+        "jenjang": { "type": "string", "maxLength": 40 },
+        "nomorHp": { "type": "string", "maxLength": 30 },
+        "kecamatanTugas": { "type": "string", "maxLength": 80 },
+        "keterangan": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["active", "inactive", "pending", "rejected"] },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "email", "periodId", "pengawasId", "nip", "nama", "pangkat", "jabatan", "jenjang", "nomorHp", "kecamatanTugas", "keterangan", "status", "linkedUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -295,6 +319,10 @@
     "/nip_registry/{nip}": {
       "schema": { "$ref": "#/entities/NipRegistry" },
       "description": "Registri bebas PII untuk mencegah duplikasi NIP."
+    },
+    "/authorized_emails/{emailHash}": {
+      "schema": { "$ref": "#/entities/AuthorizedEmail" },
+      "description": "Daftar email pengawas terverifikasi yang diinput Super Admin untuk akses login langsung."
     }
   }
 }

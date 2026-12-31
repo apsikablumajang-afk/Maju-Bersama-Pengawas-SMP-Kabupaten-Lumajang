@@ -916,6 +916,373 @@ export async function migrateLegacyDataToPeriod(
 }
 
 // ------------------------------------------------------------------
+// Pre-Authorized Supervisor Emails (Direct Login Support)
+// ------------------------------------------------------------------
+export interface AuthorizedEmailRecord {
+  emailHash: string;
+  email: string;
+  periodId: string;
+  pengawasId: string;
+  nip: string;
+  nama: string;
+  pangkat: string;
+  jabatan: string;
+  jenjang: string;
+  nomorHp: string;
+  kecamatanTugas: string;
+  keterangan: string;
+  status: ApprovalStatus;
+  linkedUid: string;
+}
+
+export function normalizeEmail(raw: string): string {
+  return String(raw || '').trim().toLowerCase();
+}
+
+export function isValidAuthEmail(raw: string): boolean {
+  const e = normalizeEmail(raw);
+  return e.length >= 3 && e.length <= 150 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+}
+
+export async function hashEmailKey(rawEmail: string): Promise<string> {
+  const normalized = normalizeEmail(rawEmail);
+  const bytes = new TextEncoder().encode(normalized);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function buildAuthorizedEmailFields(params: {
+  emailHash: string;
+  email: string;
+  periodId: string;
+  pengawasId: string;
+  nip: string;
+  nama: string;
+  pangkat: string;
+  jabatan: string;
+  jenjang: string;
+  nomorHp: string;
+  kecamatanTugas: string;
+  keterangan: string;
+  status: ApprovalStatus;
+  linkedUid: string;
+}) {
+  const trimmedName = (params.nama || '').trim();
+  return {
+    emailHash: params.emailHash,
+    email: normalizeEmail(params.email).slice(0, 150),
+    periodId: params.periodId,
+    pengawasId: params.pengawasId,
+    nip: (params.nip || '').trim().slice(0, 30),
+    nama: (trimmedName.length >= 2 ? trimmedName : 'Pengawas Sekolah').slice(0, 120),
+    pangkat: (params.pangkat || '').trim().slice(0, 80),
+    jabatan: (params.jabatan || 'Pengawas Sekolah Ahli Madya').trim().slice(0, 100),
+    jenjang: (params.jenjang || 'SMP').trim().slice(0, 40),
+    nomorHp: (params.nomorHp || '').trim().slice(0, 30),
+    kecamatanTugas: (params.kecamatanTugas || '').trim().slice(0, 80),
+    keterangan: (params.keterangan || '').trim().slice(0, 500),
+    status: params.status,
+    linkedUid: (params.linkedUid || '').trim().slice(0, 128),
+  };
+}
+
+export async function fetchAuthorizedEmail(email: string): Promise<AuthorizedEmailRecord | null> {
+  if (!isValidAuthEmail(email)) return null;
+  const emailHash = await hashEmailKey(email);
+  try {
+    const snap = await getDoc(doc(db, 'authorized_emails', emailHash));
+    if (!snap.exists()) return null;
+    return snap.data() as AuthorizedEmailRecord;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `authorized_emails/${emailHash}`);
+  }
+}
+
+export async function tryAutoActivatePreauthorizedUser(
+  uid: string,
+  email: string,
+  displayName: string,
+  photoURL: string,
+  existingPendingProfile?: UserProfile | null,
+): Promise<{ profile: UserProfile; autoActivated: boolean } | null> {
+  if (!isValidAuthEmail(email)) return null;
+  if (
+    existingPendingProfile &&
+    (existingPendingProfile.role !== 'pengawas' || existingPendingProfile.approvalStatus !== 'pending')
+  ) {
+    return null;
+  }
+
+  const authRec = await fetchAuthorizedEmail(email);
+  if (!authRec || authRec.status !== 'active') return null;
+
+  const cleanEmail = normalizeEmail(email).slice(0, 150);
+  const rawName = (authRec.nama || displayName || '').trim();
+  const safeName = (rawName.length >= 2 ? rawName : 'Pengawas Sekolah').slice(0, 120);
+  const userRef = doc(db, 'users', uid);
+  const authRef = doc(db, 'authorized_emails', authRec.emailHash);
+
+  try {
+    const batch = writeBatch(db);
+    if (existingPendingProfile) {
+      batch.update(userRef, {
+        approvalStatus: 'active',
+        rejectionReason: '',
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(userRef, {
+        uid,
+        fullName: safeName,
+        email: cleanEmail,
+        nip: (authRec.nip || '').trim().slice(0, 30),
+        nik: '',
+        pangkat: (authRec.pangkat || '').trim().slice(0, 80),
+        jabatan: (authRec.jabatan || 'Pengawas Sekolah Ahli Madya').trim().slice(0, 100),
+        jenjang: (authRec.jenjang || 'SMP').trim().slice(0, 40),
+        nomorHp: (authRec.nomorHp || '').trim().slice(0, 30),
+        kecamatanTugas: (authRec.kecamatanTugas || '').trim().slice(0, 80),
+        photoUrl: (photoURL || '').trim().slice(0, 500),
+        role: 'pengawas' as const,
+        approvalStatus: 'active' as const,
+        rejectionReason: '',
+        notifEnabled: true,
+        keterangan: (authRec.keterangan || 'Diaktifkan otomatis dari data pengawas portal.').trim().slice(0, 500),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (!authRec.linkedUid) {
+      batch.update(authRef, {
+        linkedUid: uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(
+        {
+          uid,
+          fullName: existingPendingProfile?.fullName || safeName,
+          email: cleanEmail,
+        },
+        'Aktivasi Otomatis Akun Pengawas',
+        'users',
+        uid,
+        existingPendingProfile ? { approvalStatus: 'pending' } : null,
+        {
+          email: cleanEmail,
+          nama: existingPendingProfile?.fullName || safeName,
+          pengawasId: authRec.pengawasId,
+          periodId: authRec.periodId,
+          approvalStatus: 'active',
+        },
+      ),
+    );
+
+    await batch.commit();
+    const created = await getDoc(userRef);
+    return {
+      profile: { id: created.id, ...(created.data() as Omit<UserProfile, 'id'>) },
+      autoActivated: true,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
+/**
+ * Links active pengawas record(s) and their assigned schools in the active period
+ * to the signed-in supervisor's Firebase Auth UID so they can immediately manage
+ * their assigned schools. Runs with 0 writes once already linked.
+ */
+export async function linkPengawasRecordsToUid(
+  userProfile: UserProfile,
+  activePeriodId: string,
+): Promise<number> {
+  if (userProfile.role !== 'pengawas' || userProfile.approvalStatus !== 'active') return 0;
+  const userEmail = normalizeEmail(userProfile.email);
+  if (!isValidAuthEmail(userEmail)) return 0;
+
+  let linkedCount = 0;
+
+  // Step 1: Ensure pengawas doc(s) matching this email have userId set
+  const pengawasSnap = await getDocs(query(periodCol(activePeriodId, 'pengawas'), limit(300)));
+  const matchedIds: string[] = [];
+  const pengawasBatch = writeBatch(db);
+  let pengawasOps = 0;
+
+  pengawasSnap.forEach((d) => {
+    const data = d.data() as Omit<Pengawas, 'id'>;
+    if (data.status === 'active' && normalizeEmail(data.email) === userEmail) {
+      matchedIds.push(d.id);
+      if (!data.userId) {
+        pengawasBatch.update(d.ref, {
+          userId: userProfile.uid,
+          updatedAt: serverTimestamp(),
+        });
+        pengawasOps++;
+        linkedCount++;
+      }
+    }
+  });
+
+  if (pengawasOps > 0) {
+    try {
+      await pengawasBatch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `periods/${activePeriodId}/pengawas`);
+    }
+  }
+
+  // Step 2: Link any pre-assigned schools missing assignedPengawasUid
+  for (const pengawasId of matchedIds) {
+    const schoolSnap = await getDocs(
+      query(
+        periodCol(activePeriodId, 'sekolah'),
+        where('assignedPengawasId', '==', pengawasId),
+        limit(300),
+      ),
+    );
+    const unlinkedRefs = schoolSnap.docs
+      .filter((d) => !String(d.data().assignedPengawasUid || '').trim())
+      .map((d) => d.ref);
+
+    const chunkSize = 200;
+    for (let i = 0; i < unlinkedRefs.length; i += chunkSize) {
+      const chunk = unlinkedRefs.slice(i, i + chunkSize);
+      const schoolBatch = writeBatch(db);
+      chunk.forEach((ref) => {
+        schoolBatch.update(ref, {
+          assignedPengawasUid: userProfile.uid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      try {
+        await schoolBatch.commit();
+        linkedCount += chunk.length;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `periods/${activePeriodId}/sekolah`);
+      }
+    }
+  }
+
+  // Step 3: Ensure authorized_emails.linkedUid is populated
+  try {
+    const emailHash = await hashEmailKey(userEmail);
+    const authRef = doc(db, 'authorized_emails', emailHash);
+    const authSnap = await getDoc(authRef);
+    if (authSnap.exists() && authSnap.data().status === 'active' && !authSnap.data().linkedUid) {
+      await updateDoc(authRef, {
+        linkedUid: userProfile.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal if pre-auth record doesn't exist (e.g., manually approved user)
+  }
+
+  return linkedCount;
+}
+
+/**
+ * Ensures any existing supervisors added in Menu Data Pengawas before this feature
+ * (or edited without syncing) are registered in /authorized_emails. Performs 0 writes
+ * once already in sync.
+ */
+export async function syncMissingAuthorizedEmails(
+  actor: UserProfile,
+  periodId: string,
+  pengawasList: Pengawas[],
+): Promise<number> {
+  if (actor.role !== 'super_admin') return 0;
+  const candidates = pengawasList.filter((p) => isValidAuthEmail(p.email));
+  if (candidates.length === 0) return 0;
+
+  const existingSnap = await getDocs(query(collection(db, 'authorized_emails'), limit(500)));
+  const existingMap = new Map<string, AuthorizedEmailRecord>();
+  existingSnap.forEach((d) => {
+    existingMap.set(d.id, d.data() as AuthorizedEmailRecord);
+  });
+
+  const batch = writeBatch(db);
+  let ops = 0;
+
+  for (const p of candidates) {
+    const emailHash = await hashEmailKey(p.email);
+    const existing = existingMap.get(emailHash);
+    const desiredLinkedUid = p.userId || existing?.linkedUid || '';
+    const fields = buildAuthorizedEmailFields({
+      emailHash,
+      email: p.email,
+      periodId,
+      pengawasId: p.id,
+      nip: p.nip,
+      nama: p.nama,
+      pangkat: p.pangkat,
+      jabatan: p.jabatan,
+      jenjang: p.jenjang,
+      nomorHp: p.nomorHp,
+      kecamatanTugas: p.kecamatanTugas,
+      keterangan: p.keterangan,
+      status: p.status,
+      linkedUid: desiredLinkedUid,
+    });
+
+    if (
+      existing &&
+      existing.status === fields.status &&
+      existing.periodId === fields.periodId &&
+      existing.pengawasId === fields.pengawasId &&
+      existing.linkedUid === fields.linkedUid &&
+      existing.nama === fields.nama &&
+      existing.nip === fields.nip
+    ) {
+      continue;
+    }
+
+    const ref = doc(db, 'authorized_emails', emailHash);
+    if (existing) {
+      batch.update(ref, {
+        periodId: fields.periodId,
+        pengawasId: fields.pengawasId,
+        nip: fields.nip,
+        nama: fields.nama,
+        pangkat: fields.pangkat,
+        jabatan: fields.jabatan,
+        jenjang: fields.jenjang,
+        nomorHp: fields.nomorHp,
+        kecamatanTugas: fields.kecamatanTugas,
+        keterangan: fields.keterangan,
+        status: fields.status,
+        linkedUid: fields.linkedUid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(ref, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    ops++;
+    if (ops >= 400) break;
+  }
+
+  if (ops === 0) return 0;
+  try {
+    await batch.commit();
+    return ops;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'authorized_emails');
+  }
+}
+
+// ------------------------------------------------------------------
 // User Profile & Bootstrap Admin (GLOBAL)
 // ------------------------------------------------------------------
 export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
@@ -1179,6 +1546,51 @@ export async function approveUserAccount(
       });
     }
 
+    if (isValidAuthEmail(targetUser.email)) {
+      const emailHash = await hashEmailKey(targetUser.email);
+      const authRef = doc(db, 'authorized_emails', emailHash);
+      const authSnap = await getDoc(authRef);
+      const authFields = buildAuthorizedEmailFields({
+        emailHash,
+        email: targetUser.email,
+        periodId,
+        pengawasId: targetUser.uid,
+        nip: targetUser.nip,
+        nama: targetUser.fullName,
+        pangkat: targetUser.pangkat,
+        jabatan: targetUser.jabatan,
+        jenjang: targetUser.jenjang || 'SMP',
+        nomorHp: targetUser.nomorHp,
+        kecamatanTugas: targetUser.kecamatanTugas,
+        keterangan: targetUser.keterangan,
+        status: 'active',
+        linkedUid: targetUser.uid,
+      });
+      if (authSnap.exists()) {
+        batch.update(authRef, {
+          periodId: authFields.periodId,
+          pengawasId: authFields.pengawasId,
+          nip: authFields.nip,
+          nama: authFields.nama,
+          pangkat: authFields.pangkat,
+          jabatan: authFields.jabatan,
+          jenjang: authFields.jenjang,
+          nomorHp: authFields.nomorHp,
+          kecamatanTugas: authFields.kecamatanTugas,
+          keterangan: authFields.keterangan,
+          status: 'active',
+          linkedUid: targetUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(authRef, {
+          ...authFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     batch.set(
       doc(collection(db, 'notifikasi')),
       buildNotifDoc(
@@ -1265,6 +1677,39 @@ export async function setPengawasStatus(
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
+
+    if (isValidAuthEmail(pengawas.email)) {
+      const emailHash = await hashEmailKey(pengawas.email);
+      const authRef = doc(db, 'authorized_emails', emailHash);
+      const authSnap = await getDoc(authRef);
+      if (authSnap.exists()) {
+        batch.update(authRef, {
+          status: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(authRef, {
+          ...buildAuthorizedEmailFields({
+            emailHash,
+            email: pengawas.email,
+            periodId,
+            pengawasId: pengawas.id,
+            nip: pengawas.nip,
+            nama: pengawas.nama,
+            pangkat: pengawas.pangkat,
+            jabatan: pengawas.jabatan,
+            jenjang: pengawas.jenjang,
+            nomorHp: pengawas.nomorHp,
+            kecamatanTugas: pengawas.kecamatanTugas,
+            keterangan: pengawas.keterangan,
+            status: nextStatus,
+            linkedUid: pengawas.userId || '',
+          }),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
 
     if (pengawas.userId) {
       const userSnap = await getDoc(doc(db, 'users', pengawas.userId));
@@ -1702,6 +2147,51 @@ export async function createPengawas(
       updatedAt: serverTimestamp(),
     };
     batch.set(ref, data);
+
+    if (isValidAuthEmail(data.email)) {
+      const emailHash = await hashEmailKey(data.email);
+      const authRef = doc(db, 'authorized_emails', emailHash);
+      const authSnap = await getDoc(authRef);
+      const authFields = buildAuthorizedEmailFields({
+        emailHash,
+        email: data.email,
+        periodId,
+        pengawasId: ref.id,
+        nip: data.nip,
+        nama: data.nama,
+        pangkat: data.pangkat,
+        jabatan: data.jabatan,
+        jenjang: data.jenjang,
+        nomorHp: data.nomorHp,
+        kecamatanTugas: data.kecamatanTugas,
+        keterangan: data.keterangan,
+        status: data.status,
+        linkedUid: authSnap.exists() ? String(authSnap.data().linkedUid || '') : '',
+      });
+      if (authSnap.exists()) {
+        batch.update(authRef, {
+          periodId: authFields.periodId,
+          pengawasId: authFields.pengawasId,
+          nip: authFields.nip,
+          nama: authFields.nama,
+          pangkat: authFields.pangkat,
+          jabatan: authFields.jabatan,
+          jenjang: authFields.jenjang,
+          nomorHp: authFields.nomorHp,
+          kecamatanTugas: authFields.kecamatanTugas,
+          keterangan: authFields.keterangan,
+          status: authFields.status,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(authRef, {
+          ...authFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(actor, 'Tambah Data Pengawas', 'pengawas', ref.id, null, {
@@ -1742,6 +2232,64 @@ export async function updatePengawas(
       updatedAt: serverTimestamp(),
     };
     batch.update(ref, nextData);
+
+    const oldEmailValid = isValidAuthEmail(existing.email);
+    const newEmailValid = isValidAuthEmail(nextData.email);
+    const oldHash = oldEmailValid ? await hashEmailKey(existing.email) : '';
+    const newHash = newEmailValid ? await hashEmailKey(nextData.email) : '';
+
+    if (oldHash && oldHash !== newHash) {
+      const oldAuthRef = doc(db, 'authorized_emails', oldHash);
+      const oldAuthSnap = await getDoc(oldAuthRef);
+      if (oldAuthSnap.exists() && oldAuthSnap.data().pengawasId === existing.id) {
+        batch.delete(oldAuthRef);
+      }
+    }
+
+    if (newHash) {
+      const newAuthRef = doc(db, 'authorized_emails', newHash);
+      const newAuthSnap = await getDoc(newAuthRef);
+      const authFields = buildAuthorizedEmailFields({
+        emailHash: newHash,
+        email: nextData.email,
+        periodId,
+        pengawasId: existing.id,
+        nip: nextData.nip,
+        nama: nextData.nama,
+        pangkat: nextData.pangkat,
+        jabatan: nextData.jabatan,
+        jenjang: nextData.jenjang,
+        nomorHp: nextData.nomorHp,
+        kecamatanTugas: nextData.kecamatanTugas,
+        keterangan: nextData.keterangan,
+        status: nextData.status,
+        linkedUid: existing.userId || (newAuthSnap.exists() ? String(newAuthSnap.data().linkedUid || '') : ''),
+      });
+      if (newAuthSnap.exists()) {
+        batch.update(newAuthRef, {
+          periodId: authFields.periodId,
+          pengawasId: authFields.pengawasId,
+          nip: authFields.nip,
+          nama: authFields.nama,
+          pangkat: authFields.pangkat,
+          jabatan: authFields.jabatan,
+          jenjang: authFields.jenjang,
+          nomorHp: authFields.nomorHp,
+          kecamatanTugas: authFields.kecamatanTugas,
+          keterangan: authFields.keterangan,
+          status: authFields.status,
+          linkedUid: authFields.linkedUid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(newAuthRef, {
+          ...authFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(
@@ -1767,6 +2315,16 @@ export async function deletePengawas(
   try {
     const batch = writeBatch(db);
     batch.delete(periodDoc(periodId, 'pengawas', pengawas.id));
+
+    if (isValidAuthEmail(pengawas.email)) {
+      const emailHash = await hashEmailKey(pengawas.email);
+      const authRef = doc(db, 'authorized_emails', emailHash);
+      const authSnap = await getDoc(authRef);
+      if (authSnap.exists() && authSnap.data().pengawasId === pengawas.id) {
+        batch.delete(authRef);
+      }
+    }
+
     batch.set(
       doc(collection(db, 'audit_log')),
       buildAuditDoc(
@@ -1792,11 +2350,18 @@ export async function importPengawasBatch(
   const skipped: string[] = [];
   let imported = 0;
 
-  const existingSnap = await getDocs(query(periodCol(periodId, 'pengawas'), limit(500)));
+  const [existingSnap, authSnap] = await Promise.all([
+    getDocs(query(periodCol(periodId, 'pengawas'), limit(500))),
+    getDocs(query(collection(db, 'authorized_emails'), limit(500))),
+  ]);
   const existingNips = new Set<string>();
   existingSnap.forEach((d) => {
     const nip = sanitizeId(String(d.data().nip || ''));
     if (nip) existingNips.add(nip);
+  });
+  const existingAuthMap = new Map<string, AuthorizedEmailRecord>();
+  authSnap.forEach((d) => {
+    existingAuthMap.set(d.id, d.data() as AuthorizedEmailRecord);
   });
 
   const batch = writeBatch(db);
@@ -1812,22 +2377,77 @@ export async function importPengawasBatch(
     }
     existingNips.add(cleanNip);
     const ref = doc(periodCol(periodId, 'pengawas'));
+    const cleanEmail = String(row.email || '').trim().slice(0, 150);
+    const cleanNama = String(row.nama || '').trim().slice(0, 120);
+    const cleanPangkat = String(row.pangkat || '').trim().slice(0, 80);
+    const cleanJabatan = String(row.jabatan || 'Pengawas Sekolah Ahli Madya').trim().slice(0, 100);
+    const cleanJenjang = String(row.jenjang || 'SMP').trim().slice(0, 40);
+    const cleanHp = String(row.nomorHp || '').trim().slice(0, 30);
+    const cleanKec = String(row.kecamatanTugas || '').trim().slice(0, 80);
+    const cleanKet = String(row.keterangan || '').trim().slice(0, 500);
+
     batch.set(ref, {
       periodId,
       userId: '',
       nip: cleanNip.slice(0, 30),
-      nama: String(row.nama || '').trim().slice(0, 120),
-      pangkat: String(row.pangkat || '').trim().slice(0, 80),
-      jabatan: String(row.jabatan || 'Pengawas Sekolah Ahli Madya').trim().slice(0, 100),
-      jenjang: String(row.jenjang || 'SMP').trim().slice(0, 40),
-      email: String(row.email || '').trim().slice(0, 150),
-      nomorHp: String(row.nomorHp || '').trim().slice(0, 30),
-      kecamatanTugas: String(row.kecamatanTugas || '').trim().slice(0, 80),
+      nama: cleanNama,
+      pangkat: cleanPangkat,
+      jabatan: cleanJabatan,
+      jenjang: cleanJenjang,
+      email: cleanEmail,
+      nomorHp: cleanHp,
+      kecamatanTugas: cleanKec,
       status: 'active',
-      keterangan: String(row.keterangan || '').trim().slice(0, 500),
+      keterangan: cleanKet,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+
+    if (isValidAuthEmail(cleanEmail)) {
+      const emailHash = await hashEmailKey(cleanEmail);
+      const prevAuth = existingAuthMap.get(emailHash);
+      const authFields = buildAuthorizedEmailFields({
+        emailHash,
+        email: cleanEmail,
+        periodId,
+        pengawasId: ref.id,
+        nip: cleanNip.slice(0, 30),
+        nama: cleanNama,
+        pangkat: cleanPangkat,
+        jabatan: cleanJabatan,
+        jenjang: cleanJenjang,
+        nomorHp: cleanHp,
+        kecamatanTugas: cleanKec,
+        keterangan: cleanKet,
+        status: 'active',
+        linkedUid: prevAuth?.linkedUid || '',
+      });
+      const authRef = doc(db, 'authorized_emails', emailHash);
+      if (prevAuth) {
+        batch.update(authRef, {
+          periodId: authFields.periodId,
+          pengawasId: authFields.pengawasId,
+          nip: authFields.nip,
+          nama: authFields.nama,
+          pangkat: authFields.pangkat,
+          jabatan: authFields.jabatan,
+          jenjang: authFields.jenjang,
+          nomorHp: authFields.nomorHp,
+          kecamatanTugas: authFields.kecamatanTugas,
+          keterangan: authFields.keterangan,
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(authRef, {
+          ...authFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      existingAuthMap.set(emailHash, authFields);
+    }
+
     imported++;
   }
 

@@ -24,9 +24,12 @@ import {
   fetchPeriods,
   fetchUserProfile,
   isBootstrapAdminEmail,
+  linkPengawasRecordsToUid,
   markAllNotificationsRead,
   markNotificationRead,
   periodCol,
+  syncMissingAuthorizedEmails,
+  tryAutoActivatePreauthorizedUser,
 } from './lib/dataService';
 import {
   DEFAULT_PERIODE,
@@ -153,11 +156,16 @@ function PortalApp() {
           .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
           .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah)),
       );
-      setPengawasList(
-        pengawasSnap.docs
-          .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
-          .sort((a, b) => a.nama.localeCompare(b.nama)),
-      );
+      const parsedPengawas = pengawasSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
+        .sort((a, b) => a.nama.localeCompare(b.nama));
+      setPengawasList(parsedPengawas);
+      if (isAdmin && parsedPengawas.length > 0) {
+        // Ensure existing supervisors entered directly in Data Pengawas can log in immediately.
+        syncMissingAuthorizedEmails(userProfile, targetPeriodId, parsedPengawas).catch(() => {
+          // Non-fatal background sync
+        });
+      }
       setAssignments(
         sortByCreatedDesc(
           pembagianSnap.docs.map((d) => ({
@@ -266,6 +274,14 @@ function PortalApp() {
           setAuditLogs([]);
         }
 
+        if (!isAdmin) {
+          try {
+            await linkPengawasRecordsToUid(userProfile, resolvedPeriodId);
+          } catch {
+            // Non-fatal if already linked or no matching supervisor record
+          }
+        }
+
         await loadPeriodOperationalData(userProfile, resolvedPeriodId);
       } catch (err) {
         addToast('error', 'Gagal Memuat Data', extractFriendlyError(err));
@@ -307,6 +323,26 @@ function PortalApp() {
             user.displayName || 'Administrator Utama',
             user.photoURL || '',
           );
+        } else if (
+          user.emailVerified &&
+          (!userProfile ||
+            (userProfile.role === 'pengawas' && userProfile.approvalStatus === 'pending'))
+        ) {
+          const activated = await tryAutoActivatePreauthorizedUser(
+            user.uid,
+            user.email || '',
+            user.displayName || '',
+            user.photoURL || '',
+            userProfile,
+          );
+          if (activated?.autoActivated) {
+            userProfile = activated.profile;
+            addToast(
+              'success',
+              'Akses Langsung Aktif',
+              'Email Anda telah terdaftar di Data Pengawas oleh Super Admin.',
+            );
+          }
         }
         setProfile(userProfile);
         if (userProfile && userProfile.approvalStatus === 'active') {

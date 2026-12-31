@@ -487,6 +487,11 @@ export function PengawasPage({
                             <td className="px-4 py-2.5 text-xs text-slate-700">
                               <p>{p.email || '-'}</p>
                               <p className="text-[11px] text-slate-500 font-mono">{p.nomorHp || '-'}</p>
+                              {p.email && p.status === 'active' && (
+                                <p className={`text-[10px] mt-0.5 ${p.userId ? 'text-emerald-700' : 'text-blue-700'}`}>
+                                  {p.userId ? 'Akun terhubung' : 'Siap login langsung'}
+                                </p>
+                              )}
                             </td>
                           )}
                           <td className="px-4 py-2.5 text-xs text-slate-700">{p.kecamatanTugas || '-'}</td>
@@ -715,13 +720,17 @@ export function PengawasPage({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email (Login Google)</label>
                   <input
                     type="email"
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    placeholder="contoh@gmail.com"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Email ini otomatis dapat langsung login tanpa menunggu persetujuan saat status Aktif.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Nomor HP / WA</label>
