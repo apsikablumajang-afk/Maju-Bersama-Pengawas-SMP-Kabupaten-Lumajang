@@ -17,6 +17,7 @@ import {
   Users,
   Link2,
   UserPlus,
+  History,
 } from 'lucide-react';
 import {
   JABATAN_PENGAWAS_OPTIONS,
@@ -28,6 +29,7 @@ import {
   type ApprovalStatus,
   type Pengawas,
   type Sekolah,
+  type SupervisionPeriod,
   type UserProfile,
 } from '../types';
 import {
@@ -49,12 +51,14 @@ import {
 } from '../lib/exportUtils';
 import { extractFriendlyError } from '../lib/firebase';
 import { ConfirmModal } from './ConfirmModal';
+import { PullPeriodDataModal } from './PullPeriodDataModal';
 
 interface PengawasPageProps {
   profile: UserProfile;
   pengawasList: Pengawas[];
   usersList: UserProfile[];
   schools: Sekolah[];
+  periods: SupervisionPeriod[];
   activePeriodId: string;
   activePeriode: string;
   onOpenAccessLink?: (target?: Pengawas) => void;
@@ -80,6 +84,7 @@ export function PengawasPage({
   pengawasList,
   usersList,
   schools,
+  periods,
   activePeriodId,
   activePeriode,
   onOpenAccessLink,
@@ -106,6 +111,7 @@ export function PengawasPage({
   const [importPreview, setImportPreview] = useState<PengawasInput[] | null>(null);
   const [importing, setImporting] = useState(false);
   const [syncingUsers, setSyncingUsers] = useState(false);
+  const [pullModalOpen, setPullModalOpen] = useState(false);
 
   const countByPengawas = useMemo(() => {
     const map = new Map<string, number>();
@@ -398,6 +404,14 @@ export function PengawasPage({
                 >
                   <Download className="w-3.5 h-3.5" />
                   Template
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPullModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  Tarik Periode
                 </button>
                 <button
                   type="button"
@@ -922,6 +936,23 @@ export function PengawasPage({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Pull Data from Previous Period */}
+      {isAdmin && (
+        <PullPeriodDataModal
+          open={pullModalOpen}
+          mode="pengawas"
+          actor={profile}
+          periods={periods}
+          activePeriodId={activePeriodId}
+          activePeriode={activePeriode}
+          currentSchools={schools}
+          currentPengawas={pengawasList}
+          onClose={() => setPullModalOpen(false)}
+          onSuccess={onRefresh}
+          onToast={onToast}
+        />
       )}
 
       {/* Delete Confirm */}

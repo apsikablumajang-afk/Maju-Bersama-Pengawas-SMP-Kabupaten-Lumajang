@@ -588,6 +588,7 @@ function PortalApp() {
               <SekolahPage
                 profile={activeProfile}
                 schools={schools}
+                periods={periods}
                 activePeriodId={activePeriodId}
                 activePeriode={activePeriode}
                 onRefresh={handleRefresh}
@@ -600,6 +601,7 @@ function PortalApp() {
                 pengawasList={pengawasList}
                 usersList={usersList}
                 schools={schools}
+                periods={periods}
                 activePeriodId={activePeriodId}
                 activePeriode={activePeriode}
                 onOpenAccessLink={(target) => {
@@ -617,6 +619,7 @@ function PortalApp() {
                 pengawasList={pengawasList}
                 assignments={assignments}
                 riwayat={riwayat}
+                periods={periods}
                 activePeriodId={activePeriodId}
                 activePeriode={activePeriode}
                 onRefresh={handleRefresh}

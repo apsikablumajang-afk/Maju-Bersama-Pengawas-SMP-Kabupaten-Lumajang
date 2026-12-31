@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Check,
   AlertTriangle,
@@ -6,23 +6,36 @@ import {
   Search,
   Scale,
   Archive,
+  Download,
+  Upload,
+  History,
+  X,
 } from 'lucide-react';
 import {
   KECAMATAN_LUMAJANG,
   formatTimestamp,
+  sanitizeId,
   type PembagianSekolah,
   type Pengawas,
   type RiwayatPembagian,
   type Sekolah,
+  type SupervisionPeriod,
   type UserProfile,
 } from '../types';
 import {
   assignMultipleSchools,
   assignSingleSchoolAtomic,
+  importPembagianBatch,
   unassignSchoolAtomic,
 } from '../lib/dataService';
+import {
+  downloadPembagianTemplate,
+  parsePembagianExcel,
+  type ParsedPembagianRow,
+} from '../lib/exportUtils';
 import { extractFriendlyError } from '../lib/firebase';
 import { ConfirmModal } from './ConfirmModal';
+import { PullPeriodDataModal } from './PullPeriodDataModal';
 
 interface PembagianPageProps {
   profile: UserProfile;
@@ -30,6 +43,7 @@ interface PembagianPageProps {
   pengawasList: Pengawas[];
   assignments: PembagianSekolah[];
   riwayat: RiwayatPembagian[];
+  periods: SupervisionPeriod[];
   activePeriodId: string;
   activePeriode: string;
   onRefresh: () => Promise<void>;
@@ -42,6 +56,7 @@ export function PembagianPage({
   pengawasList,
   assignments,
   riwayat,
+  periods,
   activePeriodId,
   activePeriode,
   onRefresh,
@@ -78,6 +93,75 @@ export function PembagianPage({
     targetPengawas: Pengawas;
     mode: 'assign' | 'unassign';
   } | null>(null);
+
+  // Pull from previous period & Excel import state
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [pullModalOpen, setPullModalOpen] = useState(false);
+  const [importPreview, setImportPreview] = useState<ParsedPembagianRow[] | null>(null);
+  const [importOverwrite, setImportOverwrite] = useState(false);
+  const [importing, setImporting] = useState(false);
+
+  const previewAnalysis = useMemo(() => {
+    if (!importPreview) return null;
+    const schoolByNpsn = new Map<string, Sekolah>();
+    schools.forEach((s) => schoolByNpsn.set(s.npsn.trim(), s));
+
+    const pengawasByNip = new Map<string, Pengawas>();
+    const pengawasByName = new Map<string, Pengawas>();
+    pengawasList.forEach((p) => {
+      const nip = sanitizeId(p.nip || '');
+      if (nip) pengawasByNip.set(nip, p);
+      const name = p.nama.trim().toLowerCase();
+      if (name) pengawasByName.set(name, p);
+    });
+
+    const seenNpsn = new Set<string>();
+    let ready = 0;
+    let alreadyAssigned = 0;
+    let missingSchool = 0;
+    let missingPengawas = 0;
+    let invalid = 0;
+
+    const rows = importPreview.map((row) => {
+      const cleanNpsn = row.npsn.trim();
+      if (!cleanNpsn) {
+        invalid++;
+        return { row, status: 'npsn_kosong' as const, school: undefined, pengawas: undefined };
+      }
+      if (seenNpsn.has(cleanNpsn)) {
+        invalid++;
+        return { row, status: 'duplikat' as const, school: undefined, pengawas: undefined };
+      }
+      seenNpsn.add(cleanNpsn);
+
+      const school = schoolByNpsn.get(cleanNpsn);
+      if (!school) {
+        missingSchool++;
+        return { row, status: 'sekolah_tidak_ada' as const, school: undefined, pengawas: undefined };
+      }
+
+      const cleanNip = sanitizeId(row.nipPengawas || '');
+      const cleanName = (row.namaPengawas || '').trim().toLowerCase();
+      const pengawas =
+        (cleanNip ? pengawasByNip.get(cleanNip) : undefined) ||
+        (cleanName ? pengawasByName.get(cleanName) : undefined);
+
+      if (!pengawas) {
+        missingPengawas++;
+        return { row, status: 'pengawas_tidak_ada' as const, school, pengawas: undefined };
+      }
+
+      if (school.statusBinaan === 'Sudah Dibina') {
+        alreadyAssigned++;
+        return { row, status: 'sudah_dibina' as const, school, pengawas };
+      }
+
+      ready++;
+      return { row, status: 'siap' as const, school, pengawas };
+    });
+
+    return { rows, ready, alreadyAssigned, missingSchool, missingPengawas, invalid };
+  }, [importPreview, schools, pengawasList]);
 
   const unassignedCount = useMemo(
     () => schools.filter((s) => s.statusBinaan === 'Belum Dibina').length,
@@ -211,6 +295,64 @@ export function PembagianPage({
     }
   };
 
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    try {
+      const parsed = await parsePembagianExcel(file);
+      if (parsed.length === 0) {
+        onToast(
+          'warning',
+          'Berkas Kosong',
+          'Tidak ditemukan baris data pembagian binaan yang valid dalam berkas Excel.',
+        );
+        return;
+      }
+      setImportOverwrite(false);
+      setImportPreview(parsed);
+    } catch (err) {
+      onToast('error', 'Gagal Membaca Berkas Excel', extractFriendlyError(err));
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview || importPreview.length === 0) return;
+    setImporting(true);
+    try {
+      const res = await importPembagianBatch(
+        profile,
+        importPreview.map((r) => ({
+          npsn: r.npsn,
+          namaSekolah: r.namaSekolah,
+          nipPengawas: r.nipPengawas,
+          namaPengawas: r.namaPengawas,
+          tanggalMulai: r.tanggalMulai,
+          tanggalSelesai: r.tanggalSelesai,
+          keterangan: r.keterangan,
+        })),
+        activePeriodId,
+        activePeriode,
+        schools,
+        pengawasList,
+        { overwriteExisting: importOverwrite },
+      );
+      setImportPreview(null);
+      await onRefresh();
+      onToast(
+        res.assigned > 0 ? 'success' : 'warning',
+        `Import Selesai: ${res.assigned} penugasan diterapkan`,
+        res.skipped.length > 0
+          ? `${res.skipped.length} baris dilewati.`
+          : `Periode aktif: ${activePeriode}.`,
+      );
+    } catch (err) {
+      onToast('error', 'Gagal Import Pembagian', extractFriendlyError(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   // Shared View (Super Admin: full edit, Pengawas: read-only Matriks & Riwayat)
   return (
     <div className="space-y-5">
@@ -272,11 +414,48 @@ export function PembagianPage({
           </button>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-600">
-          <span>{isAdmin ? 'Periode Aktif:' : 'Mode Lihat Saja · Periode:'}</span>
-          <span className="px-2.5 py-1 font-mono font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg">
-            {activePeriode}
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => downloadPembagianTemplate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Template
+              </button>
+              <button
+                type="button"
+                onClick={() => setPullModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg whitespace-nowrap"
+              >
+                <History className="w-3.5 h-3.5" />
+                Tarik Periode
+              </button>
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-navy-900 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Import Excel
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={handleFileChange}
+              />
+            </>
+          )}
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <span>{isAdmin ? 'Periode Aktif:' : 'Mode Lihat Saja · Periode:'}</span>
+            <span className="px-2.5 py-1 font-mono font-semibold text-slate-900 bg-white border border-slate-200 rounded-lg">
+              {activePeriode}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -730,6 +909,155 @@ export function PembagianPage({
         onConfirm={handleMatrixConfirm}
         onCancel={() => setPendingMatrixAction(null)}
       />
+
+      {/* Excel Import Preview Modal */}
+      {isAdmin && importPreview && previewAnalysis && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[85vh] flex flex-col shadow-xl">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Pratinjau Import Pembagian Binaan ({importPreview.length} baris)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  Periode {activePeriode} · <strong className="text-emerald-700">{previewAnalysis.ready}</strong> siap diterapkan ·{' '}
+                  <strong className="text-amber-700">{previewAnalysis.alreadyAssigned}</strong> sudah dibina ·{' '}
+                  <strong className="text-red-700">
+                    {previewAnalysis.missingSchool + previewAnalysis.missingPengawas + previewAnalysis.invalid}
+                  </strong>{' '}
+                  tidak cocok/duplikat
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                disabled={importing}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 space-y-2">
+              <label className="flex items-start gap-2 cursor-pointer text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={importOverwrite}
+                  onChange={(e) => setImportOverwrite(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-navy-900 focus:ring-blue-600"
+                />
+                <span>
+                  Timpa pembagian bagi sekolah yang sudah memiliki pengawas di periode {activePeriode} (penugasan lama tetap diarsipkan sebagai riwayat).
+                </span>
+              </label>
+              {(previewAnalysis.missingSchool > 0 || previewAnalysis.missingPengawas > 0) && (
+                <p className="text-[11px] text-amber-800 pl-5">
+                  Pastikan sekolah (berdasarkan NPSN) dan pengawas (berdasarkan NIP atau Nama) sudah terdaftar di periode {activePeriode}, atau tarik terlebih dahulu dari periode sebelumnya.
+                </p>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-auto p-4">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-slate-500">
+                    <th className="py-2 pr-3">NPSN</th>
+                    <th className="py-2 pr-3">Sekolah</th>
+                    <th className="py-2 pr-3">Pengawas Binaan</th>
+                    <th className="py-2 pr-3">Mulai</th>
+                    <th className="py-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {previewAnalysis.rows.slice(0, 60).map(({ row, status, school, pengawas }, idx) => (
+                    <tr key={`${row.npsn}-${idx}`}>
+                      <td className="py-2 pr-3 font-mono whitespace-nowrap">{row.npsn || '-'}</td>
+                      <td className="py-2 pr-3 font-medium text-slate-900">
+                        {school?.namaSekolah || row.namaSekolah || '-'}
+                      </td>
+                      <td className="py-2 pr-3 text-slate-700">
+                        <div>{pengawas?.nama || row.namaPengawas || '-'}</div>
+                        {row.nipPengawas && (
+                          <div className="text-[10px] font-mono text-slate-400">{row.nipPengawas}</div>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 whitespace-nowrap text-slate-600">{row.tanggalMulai}</td>
+                      <td className="py-2 whitespace-nowrap">
+                        {status === 'siap' && (
+                          <span className="text-emerald-700 font-medium">Siap diterapkan</span>
+                        )}
+                        {status === 'sudah_dibina' && (
+                          <span className={importOverwrite ? 'text-amber-700 font-medium' : 'text-slate-400'}>
+                            {importOverwrite ? 'Akan ditimpa' : 'Sudah dibina (lewati)'}
+                          </span>
+                        )}
+                        {status === 'sekolah_tidak_ada' && (
+                          <span className="text-red-700 font-medium">Sekolah tidak ditemukan</span>
+                        )}
+                        {status === 'pengawas_tidak_ada' && (
+                          <span className="text-red-700 font-medium">Pengawas tidak ditemukan</span>
+                        )}
+                        {status === 'duplikat' && (
+                          <span className="text-amber-700 font-medium">Duplikat di berkas</span>
+                        )}
+                        {status === 'npsn_kosong' && (
+                          <span className="text-red-700 font-medium">NPSN kosong</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {previewAnalysis.rows.length > 60 && (
+                <p className="text-[11px] text-slate-400 text-center mt-3">
+                  Menampilkan 60 dari {previewAnalysis.rows.length} baris pertama sebagai pratinjau.
+                </p>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setImportPreview(null)}
+                disabled={importing}
+                className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmImport}
+                disabled={
+                  importing ||
+                  (importOverwrite
+                    ? previewAnalysis.ready + previewAnalysis.alreadyAssigned === 0
+                    : previewAnalysis.ready === 0)
+                }
+                className="px-5 py-2 text-sm font-semibold text-white bg-navy-900 hover:bg-navy-800 rounded-lg disabled:opacity-60"
+              >
+                {importing ? 'Menerapkan...' : 'Terapkan Pembagian'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pull from Previous Period Modal */}
+      {isAdmin && (
+        <PullPeriodDataModal
+          open={pullModalOpen}
+          mode="pembagian"
+          actor={profile}
+          periods={periods}
+          activePeriodId={activePeriodId}
+          activePeriode={activePeriode}
+          currentSchools={schools}
+          currentPengawas={pengawasList}
+          onClose={() => setPullModalOpen(false)}
+          onSuccess={onRefresh}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }

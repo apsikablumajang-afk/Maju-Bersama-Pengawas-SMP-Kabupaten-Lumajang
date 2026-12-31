@@ -15,12 +15,14 @@ import {
   MapPin,
   School,
   AlertTriangle,
+  History,
 } from 'lucide-react';
 import {
   KECAMATAN_LUMAJANG,
   NPSN_REGEX,
   type SchoolStatus,
   type Sekolah,
+  type SupervisionPeriod,
   type UserProfile,
 } from '../types';
 import {
@@ -39,10 +41,12 @@ import {
 } from '../lib/exportUtils';
 import { extractFriendlyError } from '../lib/firebase';
 import { ConfirmModal } from './ConfirmModal';
+import { PullPeriodDataModal } from './PullPeriodDataModal';
 
 interface SekolahPageProps {
   profile: UserProfile;
   schools: Sekolah[];
+  periods: SupervisionPeriod[];
   activePeriodId: string;
   activePeriode: string;
   onRefresh: () => Promise<void>;
@@ -68,6 +72,7 @@ const EMPTY_FORM: SekolahInput = {
 export function SekolahPage({
   profile,
   schools,
+  periods,
   activePeriodId,
   activePeriode,
   onRefresh,
@@ -99,6 +104,7 @@ export function SekolahPage({
   const [importPreview, setImportPreview] = useState<ParsedSekolahRow[] | null>(null);
   const [importUpdateExisting, setImportUpdateExisting] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [pullModalOpen, setPullModalOpen] = useState(false);
 
   const existingNpsnSet = useMemo(() => new Set(schools.map((s) => s.npsn)), [schools]);
 
@@ -333,6 +339,14 @@ export function SekolahPage({
               >
                 <Download className="w-3.5 h-3.5" />
                 Template
+              </button>
+              <button
+                type="button"
+                onClick={() => setPullModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg whitespace-nowrap"
+              >
+                <History className="w-3.5 h-3.5" />
+                Tarik Periode
               </button>
               <button
                 type="button"
@@ -967,6 +981,23 @@ export function SekolahPage({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Pull Data from Previous Period */}
+      {isAdmin && (
+        <PullPeriodDataModal
+          open={pullModalOpen}
+          mode="sekolah"
+          actor={profile}
+          periods={periods}
+          activePeriodId={activePeriodId}
+          activePeriode={activePeriode}
+          currentSchools={schools}
+          currentPengawas={[]}
+          onClose={() => setPullModalOpen(false)}
+          onSuccess={onRefresh}
+          onToast={onToast}
+        />
       )}
 
       {/* Delete Confirmation */}

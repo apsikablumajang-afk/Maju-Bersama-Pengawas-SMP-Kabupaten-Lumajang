@@ -281,6 +281,24 @@ export function downloadPengawasTemplate() {
   XLSX.writeFile(wb, 'template-import-pengawas-smp-lumajang.xlsx');
 }
 
+export function downloadPembagianTemplate() {
+  const sample = [
+    {
+      NPSN: '20560593',
+      'Nama Sekolah': 'Contoh SMP (opsional, untuk referensi)',
+      'NIP Pengawas': '197204181998032006',
+      'Nama Pengawas': 'Contoh Nama Pengawas (opsional jika NIP diisi)',
+      'Tanggal Mulai': new Date().toISOString().slice(0, 10),
+      'Tanggal Selesai': '',
+      Keterangan: 'SK Pembagian Wilayah',
+    },
+  ];
+  const ws = XLSX.utils.json_to_sheet(sample);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Template Pembagian');
+  XLSX.writeFile(wb, 'template-import-pembagian-binaan-smp-lumajang.xlsx');
+}
+
 export interface ParsedSekolahRow extends SekolahInput {
   hasStatusValue?: boolean;
   coordInvalid?: boolean;
@@ -411,6 +429,36 @@ export async function parsePengawasExcel(file: File): Promise<PengawasInput[]> {
       keterangan: getField(row, ['keterangan']),
     }))
     .filter((r) => r.nip || r.nama);
+}
+
+export interface ParsedPembagianRow {
+  npsn: string;
+  namaSekolah: string;
+  nipPengawas: string;
+  namaPengawas: string;
+  tanggalMulai: string;
+  tanggalSelesai: string;
+  keterangan: string;
+}
+
+export async function parsePembagianExcel(file: File): Promise<ParsedPembagianRow[]> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
+  const today = new Date().toISOString().slice(0, 10);
+
+  return json
+    .map((row) => ({
+      npsn: cleanExcelNpsn(getField(row, ['npsn'])),
+      namaSekolah: getField(row, ['nama sekolah', 'nama_sekolah', 'sekolah']),
+      nipPengawas: getField(row, ['nip pengawas', 'nip', 'nip pengawas binaan']).replace(/\s+/g, ''),
+      namaPengawas: getField(row, ['nama pengawas', 'pengawas binaan', 'pengawas', 'nama']),
+      tanggalMulai: getField(row, ['tanggal mulai', 'tgl mulai', 'tgl. mulai']) || today,
+      tanggalSelesai: getField(row, ['tanggal selesai', 'tgl selesai', 'tgl. selesai']),
+      keterangan: getField(row, ['keterangan', 'catatan']),
+    }))
+    .filter((r) => r.npsn || r.namaSekolah || r.nipPengawas || r.namaPengawas);
 }
 
 // ------------------------------------------------------------------

@@ -3075,4 +3075,564 @@ export async function savePortalUrl(actor: UserProfile, urlRaw: string): Promise
   }
 }
 
+// ------------------------------------------------------------------
+// Pull Data from Previous Period & Import Pembagian Excel
+// ------------------------------------------------------------------
+export async function fetchPeriodSchools(periodId: string): Promise<Sekolah[]> {
+  try {
+    const snap = await getDocs(query(periodCol(periodId, 'sekolah'), limit(1000)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Sekolah, 'id'>) }))
+      .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}/sekolah`);
+  }
+}
+
+export async function fetchPeriodPengawas(periodId: string): Promise<Pengawas[]> {
+  try {
+    const snap = await getDocs(query(periodCol(periodId, 'pengawas'), limit(500)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Pengawas, 'id'>) }))
+      .sort((a, b) => a.nama.localeCompare(b.nama));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}/pengawas`);
+  }
+}
+
+export async function fetchPeriodAssignments(periodId: string): Promise<PembagianSekolah[]> {
+  try {
+    const snap = await getDocs(
+      query(periodCol(periodId, 'pembagian_sekolah'), where('status', '==', 'aktif'), limit(1000)),
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<PembagianSekolah, 'id'>) }))
+      .sort((a, b) => a.namaSekolah.localeCompare(b.namaSekolah));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `periods/${periodId}/pembagian_sekolah`);
+  }
+}
+
+export async function pullSekolahFromPeriod(
+  actor: UserProfile,
+  sourcePeriodId: string,
+  sourcePeriodName: string,
+  targetPeriodId: string,
+  options: { updateExisting?: boolean } = {},
+): Promise<{ imported: number; updated: number; skipped: string[] }> {
+  if (sourcePeriodId === targetPeriodId) {
+    throw new Error('Periode sumber tidak boleh sama dengan periode aktif.');
+  }
+  const sourceSchools = await fetchPeriodSchools(sourcePeriodId);
+  const rows: SekolahImportRow[] = sourceSchools.map((s) => ({
+    npsn: s.npsn,
+    namaSekolah: s.namaSekolah,
+    statusSekolah: s.statusSekolah,
+    hasStatusValue: true,
+    alamat: s.alamat,
+    desa: s.desa,
+    kecamatan: s.kecamatan,
+    namaKepalaSekolah: s.namaKepalaSekolah,
+    nomorHp: s.nomorHp,
+    email: s.email,
+    jumlahSiswa: s.jumlahSiswa || 0,
+    latitude: s.hasCoordinates ? s.latitude : null,
+    longitude: s.hasCoordinates ? s.longitude : null,
+    keterangan: s.keterangan,
+  }));
+
+  const result = await importSekolahBatch(actor, rows, targetPeriodId, {
+    updateExisting: options.updateExisting ?? false,
+  });
+
+  if (result.imported + result.updated > 0) {
+    await addDoc(
+      collection(db, 'audit_log'),
+      buildAuditDoc(
+        actor,
+        'Tarik Data Sekolah dari Periode',
+        'sekolah',
+        targetPeriodId,
+        { sourcePeriodId, sourcePeriodName },
+        {
+          targetPeriodId,
+          jumlahDitambah: result.imported,
+          jumlahDiperbarui: result.updated,
+        },
+      ),
+    );
+  }
+  return result;
+}
+
+export async function pullPengawasFromPeriod(
+  actor: UserProfile,
+  sourcePeriodId: string,
+  sourcePeriodName: string,
+  targetPeriodId: string,
+  options: { updateExisting?: boolean } = {},
+): Promise<{ imported: number; updated: number; skipped: string[] }> {
+  if (sourcePeriodId === targetPeriodId) {
+    throw new Error('Periode sumber tidak boleh sama dengan periode aktif.');
+  }
+  const updateExisting = options.updateExisting ?? false;
+  const skipped: string[] = [];
+  let imported = 0;
+  let updated = 0;
+
+  const [sourcePengawas, targetSnap, authSnap] = await Promise.all([
+    fetchPeriodPengawas(sourcePeriodId),
+    getDocs(query(periodCol(targetPeriodId, 'pengawas'), limit(500))),
+    getDocs(query(collection(db, 'authorized_emails'), limit(500))),
+  ]);
+
+  const targetByNip = new Map<string, { id: string; data: Omit<Pengawas, 'id'> }>();
+  targetSnap.forEach((d) => {
+    const data = d.data() as Omit<Pengawas, 'id'>;
+    const clean = sanitizeId(data.nip || '');
+    if (clean) targetByNip.set(clean, { id: d.id, data });
+  });
+
+  const existingAuthMap = new Map<string, AuthorizedEmailRecord>();
+  authSnap.forEach((d) => {
+    existingAuthMap.set(d.id, d.data() as AuthorizedEmailRecord);
+  });
+
+  const chunkSize = 150;
+  for (let i = 0; i < sourcePengawas.length; i += chunkSize) {
+    const chunk = sourcePengawas.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    let batchOps = 0;
+
+    for (const p of chunk) {
+      const cleanNip = sanitizeId(p.nip || '');
+      if (!cleanNip) {
+        skipped.push(`${p.nama || 'Pengawas'} (NIP kosong/tidak valid)`);
+        continue;
+      }
+
+      const existingTarget = targetByNip.get(cleanNip);
+      const cleanEmail = String(p.email || '').trim().slice(0, 150);
+      const cleanNama = String(p.nama || '').trim().slice(0, 120);
+      const cleanPangkat = String(p.pangkat || '').trim().slice(0, 80);
+      const cleanJabatan = String(p.jabatan || 'Pengawas Sekolah Ahli Madya').trim().slice(0, 100);
+      const cleanJenjang = String(p.jenjang || 'SMP').trim().slice(0, 40);
+      const cleanHp = String(p.nomorHp || '').trim().slice(0, 30);
+      const cleanKec = String(p.kecamatanTugas || '').trim().slice(0, 80);
+      const cleanKet = String(p.keterangan || '').trim().slice(0, 500);
+      let targetPengawasId = existingTarget?.id || '';
+      let linkedUid = p.userId || existingTarget?.data.userId || '';
+
+      if (existingTarget) {
+        if (!updateExisting) {
+          skipped.push(`${cleanNama || cleanNip} (NIP ${cleanNip} sudah ada)`);
+          continue;
+        }
+        batch.update(periodDoc(targetPeriodId, 'pengawas', existingTarget.id), {
+          periodId: targetPeriodId,
+          nama: cleanNama || existingTarget.data.nama,
+          pangkat: cleanPangkat || existingTarget.data.pangkat,
+          jabatan: cleanJabatan || existingTarget.data.jabatan,
+          jenjang: cleanJenjang || existingTarget.data.jenjang,
+          email: cleanEmail || existingTarget.data.email,
+          nomorHp: cleanHp || existingTarget.data.nomorHp,
+          kecamatanTugas: cleanKec || existingTarget.data.kecamatanTugas,
+          status: p.status,
+          keterangan: cleanKet || existingTarget.data.keterangan,
+          ...(linkedUid && !existingTarget.data.userId ? { userId: linkedUid } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        updated++;
+        batchOps++;
+      } else {
+        const newRef = doc(periodCol(targetPeriodId, 'pengawas'));
+        targetPengawasId = newRef.id;
+        batch.set(newRef, {
+          periodId: targetPeriodId,
+          userId: linkedUid,
+          nip: cleanNip.slice(0, 30),
+          nama: cleanNama,
+          pangkat: cleanPangkat,
+          jabatan: cleanJabatan,
+          jenjang: cleanJenjang,
+          email: cleanEmail,
+          nomorHp: cleanHp,
+          kecamatanTugas: cleanKec,
+          status: p.status,
+          keterangan: cleanKet,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        targetByNip.set(cleanNip, {
+          id: targetPengawasId,
+          data: {
+            userId: linkedUid,
+            nip: cleanNip.slice(0, 30),
+            nama: cleanNama,
+            pangkat: cleanPangkat,
+            jabatan: cleanJabatan,
+            jenjang: cleanJenjang,
+            email: cleanEmail,
+            nomorHp: cleanHp,
+            kecamatanTugas: cleanKec,
+            status: p.status,
+            keterangan: cleanKet,
+          },
+        });
+        imported++;
+        batchOps++;
+      }
+
+      if (isValidAuthEmail(cleanEmail) && p.status === 'active') {
+        const emailHash = await hashEmailKey(cleanEmail);
+        const prevAuth = existingAuthMap.get(emailHash);
+        const authFields = buildAuthorizedEmailFields({
+          emailHash,
+          email: cleanEmail,
+          periodId: targetPeriodId,
+          pengawasId: targetPengawasId,
+          nip: cleanNip.slice(0, 30),
+          nama: cleanNama,
+          pangkat: cleanPangkat,
+          jabatan: cleanJabatan,
+          jenjang: cleanJenjang,
+          nomorHp: cleanHp,
+          kecamatanTugas: cleanKec,
+          keterangan: cleanKet,
+          status: 'active',
+          linkedUid: linkedUid || prevAuth?.linkedUid || '',
+        });
+        const authRef = doc(db, 'authorized_emails', emailHash);
+        if (prevAuth) {
+          batch.update(authRef, {
+            periodId: authFields.periodId,
+            pengawasId: authFields.pengawasId,
+            nip: authFields.nip,
+            nama: authFields.nama,
+            pangkat: authFields.pangkat,
+            jabatan: authFields.jabatan,
+            jenjang: authFields.jenjang,
+            nomorHp: authFields.nomorHp,
+            kecamatanTugas: authFields.kecamatanTugas,
+            keterangan: authFields.keterangan,
+            status: 'active',
+            linkedUid: authFields.linkedUid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(authRef, {
+            ...authFields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        existingAuthMap.set(emailHash, authFields);
+      }
+    }
+
+    if (batchOps > 0) {
+      batch.set(
+        doc(collection(db, 'audit_log')),
+        buildAuditDoc(
+          actor,
+          'Tarik Data Pengawas dari Periode',
+          'pengawas',
+          targetPeriodId,
+          { sourcePeriodId, sourcePeriodName },
+          { targetPeriodId, jumlahDitambah: imported, jumlahDiperbarui: updated },
+        ),
+      );
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `periods/${targetPeriodId}/pengawas`);
+      }
+    }
+  }
+
+  return { imported, updated, skipped };
+}
+
+export interface PembagianImportRow {
+  npsn: string;
+  namaSekolah?: string;
+  nipPengawas: string;
+  namaPengawas?: string;
+  tanggalMulai: string;
+  tanggalSelesai?: string;
+  keterangan?: string;
+}
+
+export async function importPembagianBatch(
+  actor: UserProfile,
+  rows: PembagianImportRow[],
+  targetPeriodId: string,
+  targetPeriodName: string,
+  targetSchools: Sekolah[],
+  targetPengawasList: Pengawas[],
+  options: { overwriteExisting?: boolean } = {},
+): Promise<{ assigned: number; skipped: string[] }> {
+  const overwriteExisting = options.overwriteExisting ?? false;
+  const skipped: string[] = [];
+  let assigned = 0;
+
+  const schoolByNpsn = new Map<string, Sekolah>();
+  targetSchools.forEach((s) => schoolByNpsn.set(s.npsn.trim(), s));
+
+  const pengawasByNip = new Map<string, Pengawas>();
+  const pengawasByName = new Map<string, Pengawas>();
+  targetPengawasList.forEach((p) => {
+    const cleanNip = sanitizeId(p.nip || '');
+    if (cleanNip) pengawasByNip.set(cleanNip, p);
+    const cleanName = p.nama.trim().toLowerCase();
+    if (cleanName) pengawasByName.set(cleanName, p);
+  });
+
+  const existingActiveSnap = await getDocs(
+    query(periodCol(targetPeriodId, 'pembagian_sekolah'), where('status', '==', 'aktif'), limit(1000)),
+  );
+  const activeAssignmentBySchoolId = new Map<string, ReturnType<typeof doc>[]>();
+  existingActiveSnap.forEach((d) => {
+    const sId = String(d.data().sekolahId || '');
+    if (!sId) return;
+    const arr = activeAssignmentBySchoolId.get(sId) || [];
+    arr.push(d.ref);
+    activeAssignmentBySchoolId.set(sId, arr);
+  });
+
+  const seenNpsn = new Set<string>();
+  const today = new Date().toISOString().slice(0, 10);
+  const workItems: {
+    sekolah: Sekolah;
+    pengawas: Pengawas;
+    tanggalMulai: string;
+    tanggalSelesai: string;
+    keterangan: string;
+  }[] = [];
+
+  for (const row of rows) {
+    const cleanNpsn = String(row.npsn || '').trim();
+    if (!cleanNpsn) {
+      skipped.push(`${row.namaSekolah || 'Baris tanpa NPSN'} (NPSN kosong)`);
+      continue;
+    }
+    if (seenNpsn.has(cleanNpsn)) {
+      skipped.push(`${cleanNpsn} (duplikat di berkas/sumber)`);
+      continue;
+    }
+    seenNpsn.add(cleanNpsn);
+
+    const sekolah = schoolByNpsn.get(cleanNpsn);
+    if (!sekolah) {
+      skipped.push(`${row.namaSekolah || cleanNpsn} (NPSN tidak ditemukan di periode aktif)`);
+      continue;
+    }
+
+    const cleanNip = sanitizeId(row.nipPengawas || '');
+    const cleanName = String(row.namaPengawas || '').trim().toLowerCase();
+    const pengawas =
+      (cleanNip ? pengawasByNip.get(cleanNip) : undefined) ||
+      (cleanName ? pengawasByName.get(cleanName) : undefined);
+
+    if (!pengawas) {
+      skipped.push(`${sekolah.namaSekolah} (pengawas ${row.namaPengawas || row.nipPengawas || '-'} tidak ditemukan di periode aktif)`);
+      continue;
+    }
+
+    if (sekolah.statusBinaan === 'Sudah Dibina' && !overwriteExisting) {
+      skipped.push(`${sekolah.namaSekolah} (sudah memiliki pengawas binaan)`);
+      continue;
+    }
+
+    workItems.push({
+      sekolah,
+      pengawas,
+      tanggalMulai: (row.tanggalMulai || today).trim().slice(0, 20),
+      tanggalSelesai: (row.tanggalSelesai || '').trim().slice(0, 20),
+      keterangan: (row.keterangan || 'Ditetapkan melalui import/tarik data').trim().slice(0, 500),
+    });
+  }
+
+  // Max 4 ops per item (archive old + new pembagian + update sekolah + riwayat) => chunk 80 = <= 320 ops (< 500)
+  const chunkSize = 80;
+  for (let i = 0; i < workItems.length; i += chunkSize) {
+    const chunk = workItems.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      const oldRefs = activeAssignmentBySchoolId.get(item.sekolah.id) || [];
+      oldRefs.forEach((oldRef) => {
+        batch.update(oldRef, {
+          status: 'arsip',
+          tanggalSelesai: item.tanggalMulai,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      const newPembagianRef = doc(periodCol(targetPeriodId, 'pembagian_sekolah'));
+      batch.set(newPembagianRef, {
+        periodId: targetPeriodId,
+        sekolahId: item.sekolah.id,
+        npsn: item.sekolah.npsn,
+        namaSekolah: item.sekolah.namaSekolah,
+        kecamatan: item.sekolah.kecamatan,
+        statusSekolah: item.sekolah.statusSekolah,
+        pengawasId: item.pengawas.id,
+        pengawasUid: item.pengawas.userId || '',
+        pengawasNama: item.pengawas.nama,
+        periode: targetPeriodName,
+        tanggalMulai: item.tanggalMulai,
+        tanggalSelesai: item.tanggalSelesai,
+        status: 'aktif',
+        keterangan: item.keterangan,
+        createdBy: actor.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.update(periodDoc(targetPeriodId, 'sekolah', item.sekolah.id), {
+        periodId: targetPeriodId,
+        assignedPengawasId: item.pengawas.id,
+        assignedPengawasUid: item.pengawas.userId || '',
+        assignedPengawasNama: item.pengawas.nama,
+        assignedPeriode: targetPeriodName,
+        statusBinaan: 'Sudah Dibina',
+        updatedAt: serverTimestamp(),
+      });
+
+      const riwayatRef = doc(periodCol(targetPeriodId, 'riwayat_pembagian'));
+      batch.set(riwayatRef, {
+        periodId: targetPeriodId,
+        pembagianId: newPembagianRef.id,
+        sekolahId: item.sekolah.id,
+        namaSekolah: item.sekolah.namaSekolah,
+        npsn: item.sekolah.npsn,
+        periode: targetPeriodName,
+        pengawasLamaId: item.sekolah.assignedPengawasId || '',
+        pengawasLamaNama: item.sekolah.assignedPengawasNama || '-',
+        pengawasLamaUid: item.sekolah.assignedPengawasUid || '',
+        pengawasBaruId: item.pengawas.id,
+        pengawasBaruNama: item.pengawas.nama,
+        pengawasBaruUid: item.pengawas.userId || '',
+        tanggalPerubahan: serverTimestamp(),
+        alasanPerubahan: item.keterangan,
+        userId: actor.uid,
+        userNama: actor.fullName.slice(0, 120),
+      });
+
+      assigned++;
+    }
+
+    batch.set(
+      doc(collection(db, 'audit_log')),
+      buildAuditDoc(actor, 'Import Pembagian Binaan', 'pembagian_sekolah', targetPeriodId, null, {
+        targetPeriodId,
+        jumlahPenugasan: chunk.length,
+        modeTimpa: overwriteExisting,
+      }),
+    );
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `periods/${targetPeriodId}/pembagian_sekolah`);
+    }
+  }
+
+  return { assigned, skipped };
+}
+
+export async function pullPembagianFromPeriod(
+  actor: UserProfile,
+  sourcePeriodId: string,
+  sourcePeriodName: string,
+  targetPeriodId: string,
+  targetPeriodName: string,
+  options: { includeMissingMaster?: boolean; overwriteExisting?: boolean } = {},
+): Promise<{
+  assigned: number;
+  addedSchools: number;
+  addedPengawas: number;
+  skipped: string[];
+}> {
+  if (sourcePeriodId === targetPeriodId) {
+    throw new Error('Periode sumber tidak boleh sama dengan periode aktif.');
+  }
+
+  const includeMissingMaster = options.includeMissingMaster ?? true;
+  let addedSchools = 0;
+  let addedPengawas = 0;
+
+  if (includeMissingMaster) {
+    const [schoolRes, pengawasRes] = await Promise.all([
+      pullSekolahFromPeriod(actor, sourcePeriodId, sourcePeriodName, targetPeriodId, {
+        updateExisting: false,
+      }),
+      pullPengawasFromPeriod(actor, sourcePeriodId, sourcePeriodName, targetPeriodId, {
+        updateExisting: false,
+      }),
+    ]);
+    addedSchools = schoolRes.imported;
+    addedPengawas = pengawasRes.imported;
+  }
+
+  const [sourceAssignments, sourcePengawas, targetSchools, targetPengawas] = await Promise.all([
+    fetchPeriodAssignments(sourcePeriodId),
+    fetchPeriodPengawas(sourcePeriodId),
+    fetchPeriodSchools(targetPeriodId),
+    fetchPeriodPengawas(targetPeriodId),
+  ]);
+
+  const sourcePengawasById = new Map<string, Pengawas>();
+  sourcePengawas.forEach((p) => sourcePengawasById.set(p.id, p));
+
+  const rows: PembagianImportRow[] = sourceAssignments.map((a) => {
+    const sp = sourcePengawasById.get(a.pengawasId);
+    return {
+      npsn: a.npsn,
+      namaSekolah: a.namaSekolah,
+      nipPengawas: sp?.nip || '',
+      namaPengawas: sp?.nama || a.pengawasNama,
+      tanggalMulai: new Date().toISOString().slice(0, 10),
+      tanggalSelesai: '',
+      keterangan: `Ditarik dari pembagian periode ${sourcePeriodName}`,
+    };
+  });
+
+  const result = await importPembagianBatch(
+    actor,
+    rows,
+    targetPeriodId,
+    targetPeriodName,
+    targetSchools,
+    targetPengawas,
+    { overwriteExisting: options.overwriteExisting ?? false },
+  );
+
+  if (result.assigned > 0 || addedSchools > 0 || addedPengawas > 0) {
+    await addDoc(
+      collection(db, 'audit_log'),
+      buildAuditDoc(
+        actor,
+        'Tarik Pembagian Binaan dari Periode',
+        'pembagian_sekolah',
+        targetPeriodId,
+        { sourcePeriodId, sourcePeriodName },
+        {
+          targetPeriodId,
+          jumlahPenugasan: result.assigned,
+          sekolahBaru: addedSchools,
+          pengawasBaru: addedPengawas,
+        },
+      ),
+    );
+  }
+
+  return {
+    assigned: result.assigned,
+    addedSchools,
+    addedPengawas,
+    skipped: result.skipped,
+  };
+}
+
 export type { AuditLog, RiwayatPembagian };
